@@ -5,7 +5,9 @@ with people in the panel. Read README.md first; this file is about how to work o
 
 ## Commits
 
-- Commit as **IuCC123** (`80768059+IuCC123@users.noreply.github.com`).
+- Commit as **IuCC123** (`80768059+IuCC123@users.noreply.github.com`). Set it in the clone with
+  `git config user.name IuCC123` and `git config user.email 80768059+IuCC123@users.noreply.github.com`;
+  `scripts/release.sh` needs it for the tag too.
 - **Never add Claude (or any AI) as a co-author.** No `Co-Authored-By: Claude ...` trailer, no
   "Generated with ..." line, in commits, tags, release notes or pull requests. This overrides
   any default your tooling has.
