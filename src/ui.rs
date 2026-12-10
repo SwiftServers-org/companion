@@ -3,8 +3,8 @@
 use std::borrow::Cow;
 
 use gpui::{
-    AssetSource, Div, Hsla, SharedString, Stateful, Svg, div, linear_color_stop, linear_gradient,
-    prelude::*, px, rgb, svg,
+    Animation, AnimationExt, AnyElement, AssetSource, Div, Hsla, SharedString, Stateful, Svg,
+    Transformation, div, linear_color_stop, linear_gradient, percentage, prelude::*, px, rgb, svg,
 };
 
 // Colours (the panel's design tokens)
@@ -93,6 +93,7 @@ macro_rules! icons {
 
 icons!(
     "arrow-down",
+    "arrow-down-to-line",
     "arrow-up",
     "box",
     "check",
@@ -100,8 +101,10 @@ icons!(
     "chevron-right",
     "circle-alert",
     "circle-check",
+    "circle-stop",
     "circle-x",
     "copy",
+    "cpu",
     "database",
     "file",
     "file-archive",
@@ -117,14 +120,19 @@ icons!(
     "folder-open",
     "folder-plus",
     "globe",
+    "hard-drive",
     "key-round",
     "link-2",
     "loader-circle",
     "log-out",
+    "memory-stick",
     "minus",
+    "octagon-x",
     "panel-left",
     "pencil",
+    "play",
     "refresh-cw",
+    "rotate-cw",
     "search",
     "server",
     "settings-2",
@@ -143,6 +151,17 @@ pub fn icon(name: &'static str, size: f32, colour: Hsla) -> Svg {
         .size(px(size))
         .flex_none()
         .text_color(colour)
+}
+
+/// A turning loader, for work in progress.
+pub fn spinner(size: f32, colour: Hsla) -> AnyElement {
+    icon("loader-circle", size, colour)
+        .with_animation(
+            "spinner",
+            Animation::new(std::time::Duration::from_millis(900)).repeat(),
+            |icon, turn| icon.with_transformation(Transformation::rotate(percentage(turn))),
+        )
+        .into_any_element()
 }
 
 /// Icon and tint for a file, by extension. Same choices as the panel's file manager.
@@ -274,6 +293,48 @@ pub fn danger_button(id: impl Into<SharedString>, label: impl Into<SharedString>
         .text_color(text())
         .hover(|style| style.opacity(0.9))
         .child(label.into())
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Tone {
+    Primary,
+    Secondary,
+    Danger,
+}
+
+/// A button with an icon before its label.
+pub fn action_button(
+    id: impl Into<SharedString>,
+    icon_name: &'static str,
+    label: impl Into<SharedString>,
+    tone: Tone,
+    enabled: bool,
+) -> Stateful<Div> {
+    let (fill, ink, hover_fill) = match tone {
+        Tone::Primary => (mint(), canvas(), mint_hover()),
+        Tone::Secondary => (raised(), text(), hover()),
+        Tone::Danger => (tint(0xf14c4c, 0.14), danger(), tint(0xf14c4c, 0.22)),
+    };
+    let mut button = button(id)
+        .h(px(30.))
+        .px(px(12.))
+        .bg(fill)
+        .text_color(ink)
+        .when(tone == Tone::Secondary, |b| {
+            b.border_1().border_color(border())
+        })
+        .child(if icon_name == "loader-circle" {
+            spinner(14., ink)
+        } else {
+            icon(icon_name, 14., ink).into_any_element()
+        })
+        .child(label.into());
+    if enabled {
+        button = button.hover(move |style| style.bg(hover_fill));
+    } else {
+        button = button.opacity(0.45).cursor_default();
+    }
+    button
 }
 
 /// Grey button for everything else.

@@ -77,6 +77,7 @@ fn main() {
                     editor::bind("cmd-w", companion::CloseFile, None),
                     editor::bind("cmd-n", companion::NewFile, None),
                     editor::bind("cmd-alt-n", companion::NewFolder, None),
+                    editor::bind("cmd-shift-c", companion::ShowConsole, None),
                     // VS Code's terminal toggle is Ctrl+` everywhere.
                     Some(KeyBinding::new("ctrl-`", companion::ToggleConsole, None)),
                 ]
@@ -149,7 +150,8 @@ fn main() {
                 menu(
                     "View",
                     vec![
-                        MenuItem::action("Console", companion::ToggleConsole),
+                        MenuItem::action("Server Console", companion::ShowConsole),
+                        MenuItem::action("Console Under the Editor", companion::ToggleConsole),
                         MenuItem::separator(),
                         MenuItem::action("Show Suggestions", editor::TriggerSuggest),
                         MenuItem::action("Ask AI for a Suggestion", editor::TriggerAi),

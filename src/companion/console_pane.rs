@@ -33,10 +33,12 @@ impl Companion {
                 self.console_conn = ConsoleConn::Connected;
                 // Give the replay a moment, or a reload's collector could read an older reload.
                 self.send_reload(true, cx);
+                self.load_resources(cx);
             }
             console::Event::Line(line) => {
                 self.watch_line(&line, cx);
                 let following = self.console_scroll.is_scrolled_to_end() != Some(false);
+                let page_following = self.page_scroll.is_scrolled_to_end() != Some(false);
                 if self.console_lines.len() == 2000 {
                     self.console_lines.pop_front();
                 }
@@ -44,10 +46,13 @@ impl Companion {
                 if following {
                     self.console_scroll.scroll_to_bottom();
                 }
+                if page_following {
+                    self.page_scroll.scroll_to_bottom();
+                }
             }
-            console::Event::State(state) => self.power = Some(state),
+            console::Event::State(state) => self.set_state(ServerState::parse(&state), cx),
+            console::Event::Stats(stats) => self.on_stats(stats),
             console::Event::Closed { reason } => {
-                self.power = None;
                 if reason.is_some() {
                     self.console = None;
                     self._console_pump = None;
@@ -65,6 +70,10 @@ impl Companion {
         cx: &mut Context<Self>,
     ) {
         if self.server.is_none() {
+            return;
+        }
+        if self.view == View::Console {
+            window.focus(&self.console_field.focus_handle(cx), cx);
             return;
         }
         self.console_open = !self.console_open;
@@ -95,6 +104,7 @@ impl Companion {
                 self.console_field
                     .update(cx, |field, cx| field.set("", 0..0, cx));
                 self.console_scroll.scroll_to_bottom();
+                self.page_scroll.scroll_to_bottom();
                 self.run_command(command, cx);
             }
             FieldEvent::Up | FieldEvent::Down => {
@@ -116,6 +126,8 @@ impl Companion {
                 self.console_field
                     .update(cx, |field, cx| field.set(&text, end..end, cx));
             }
+            FieldEvent::Changed(_) => {}
+            FieldEvent::Cancel if self.view == View::Console => {}
             FieldEvent::Cancel => {
                 self.console_open = false;
                 window.focus(&self.editor.read(cx).focus_handle(cx), cx);
@@ -147,15 +159,7 @@ impl Companion {
         if !self.console_open || self.server.is_none() {
             return None;
         }
-        let (state, tone) = match (&self.console_conn, self.power.as_deref()) {
-            (ConsoleConn::Connecting, _) => ("Connecting".to_owned(), ui::warning()),
-            (ConsoleConn::Closed(Some(reason)), _) => (reason.clone(), ui::danger()),
-            (ConsoleConn::Closed(None), _) => ("Reconnecting".to_owned(), ui::warning()),
-            (ConsoleConn::Connected, Some("running")) => ("Running".to_owned(), ui::mint()),
-            (ConsoleConn::Connected, Some("starting")) => ("Starting".to_owned(), ui::warning()),
-            (ConsoleConn::Connected, Some("stopping")) => ("Stopping".to_owned(), ui::warning()),
-            (ConsoleConn::Connected, _) => ("Offline".to_owned(), ui::faint()),
-        };
+        let (state, tone) = self.state_label();
         let lines: Vec<String> = self.console_lines.iter().cloned().collect();
         let list = uniform_list("console-lines", lines.len(), move |range, _, _| {
             range
@@ -211,6 +215,15 @@ impl Companion {
                                 .whitespace_nowrap()
                                 .text_color(ui::faint())
                                 .child(state),
+                        )
+                        .child(
+                            ui::icon_button("console-page", "square")
+                                .tooltip(|_, cx| cx.new(|_| Tip("Open the Console page")).into())
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| {
+                                        this.show_console(window, cx)
+                                    }),
+                                ),
                         )
                         .child(ui::icon_button("console-close", "x").on_click(cx.listener(
                             |this, _, window, cx| this.toggle_console(&ToggleConsole, window, cx),

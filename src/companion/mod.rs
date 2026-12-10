@@ -26,7 +26,18 @@ use crate::update;
 
 mod console_pane;
 mod file_actions;
+mod server_console;
 mod skript_reload;
+
+use crate::api::{Power, QueuedStart};
+use server_console::{Sample, ServerState, Usage};
+
+/// What the main area shows.
+#[derive(Clone, Copy, PartialEq)]
+enum View {
+    Console,
+    Files,
+}
 
 actions!(
     companion,
@@ -38,7 +49,8 @@ actions!(
         ReloadScript,
         ToggleConsole,
         NewFile,
-        NewFolder
+        NewFolder,
+        ShowConsole
     ]
 );
 
@@ -161,8 +173,20 @@ pub struct Companion {
     console_field: Entity<Field>,
     console_scroll: UniformListScrollHandle,
     console_notice: Option<String>,
-    /// Wings' power state while the console is connected.
-    power: Option<String>,
+    view: View,
+    /// Wings' power state; `None` until it or the panel has said.
+    server_state: Option<ServerState>,
+    usage: Option<Usage>,
+    samples: VecDeque<Sample>,
+    pending_power: Option<Power>,
+    /// When Force stop was clicked once; a second click within a few seconds sends it.
+    kill_armed: Option<std::time::Instant>,
+    power_notice: Option<String>,
+    queued: Option<QueuedStart>,
+    _queue_poll: Option<Task<()>>,
+    console_filter: Entity<Field>,
+    console_query: String,
+    page_scroll: UniformListScrollHandle,
     history: Vec<String>,
     history_at: Option<usize>,
     reloads: HashMap<String, ReloadRun>,
@@ -244,12 +268,16 @@ impl Companion {
         let editor = cx.new(Editor::new);
         let console_field = cx.new(|cx| Field::new("Type a command", cx));
         let tree_field = cx.new(|cx| Field::new("Name", cx));
+        let console_filter = cx.new(|cx| Field::new("Filter", cx));
         let subscriptions = vec![
             cx.subscribe_in(&console_field, window, |this, _, event, window, cx| {
                 this.on_console_field(event, window, cx)
             }),
             cx.subscribe_in(&tree_field, window, |this, _, event, window, cx| {
                 this.on_tree_field(event, window, cx)
+            }),
+            cx.subscribe(&console_filter, |this, _, event, cx| {
+                this.on_console_filter(event, cx)
             }),
         ];
         let saved = config::load();
@@ -286,7 +314,18 @@ impl Companion {
             console_field,
             console_scroll: UniformListScrollHandle::new(),
             console_notice: None,
-            power: None,
+            view: View::Console,
+            server_state: None,
+            usage: None,
+            samples: VecDeque::new(),
+            pending_power: None,
+            kill_armed: None,
+            power_notice: None,
+            queued: None,
+            _queue_poll: None,
+            console_filter,
+            console_query: String::new(),
+            page_scroll: UniformListScrollHandle::new(),
             history: Vec::new(),
             history_at: None,
             reloads: HashMap::new(),
@@ -706,6 +745,11 @@ impl Companion {
         }));
         self.expanded.insert("/".into());
         self.load_dir("/".into(), cx);
+        self.view = View::Console;
+        self.ensure_console(cx);
+        self.load_resources(cx);
+        // Picks up a start someone already queued, and stops at once if there's none.
+        self.poll_queue(cx);
     }
 
     fn leave_server(&mut self, cx: &mut Context<Self>) {
@@ -718,7 +762,17 @@ impl Companion {
         self._console_pump = None;
         self.console_lines.clear();
         self.console_notice = None;
-        self.power = None;
+        self.server_state = None;
+        self.usage = None;
+        self.samples.clear();
+        self.pending_power = None;
+        self.kill_armed = None;
+        self.power_notice = None;
+        self.queued = None;
+        self._queue_poll = None;
+        self.console_query.clear();
+        self.console_filter
+            .update(cx, |field, cx| field.set("", 0..0, cx));
         self.reloads.clear();
         self.watch = None;
         self.report_open = false;
@@ -811,7 +865,10 @@ impl Companion {
             .as_ref()
             .is_some_and(|doc| doc.path == path)
         {
-            return;
+            // Clicking the open file comes back to it from the Console page.
+            self.view = View::Files;
+            window.focus(&self.editor.read(cx).focus_handle(cx), cx);
+            return cx.notify();
         }
         self.close_file(cx);
         let Some(socket) = self.socket.clone() else {
@@ -826,6 +883,7 @@ impl Companion {
             editor.set_marks(marks, cx);
         });
         self.target_dir = parent_of(&path);
+        self.view = View::Files;
         self.apply_ai(cx);
         if matches!(self.conn, Conn::Live) {
             socket.send(json!({ "t": "open", "doc": number, "path": path }));
@@ -1503,7 +1561,7 @@ impl Companion {
                 list = list.child(self.edit_row(depth, entry.is_file, Some(path.clone())));
                 continue;
             }
-            let active = open_path.as_deref() == Some(path.as_str());
+            let active = self.view == View::Files && open_path.as_deref() == Some(path.as_str());
             let expanded = self.expanded.contains(&path);
             let too_big = entry.is_file && entry.size > 1024 * 1024;
             let (glyph, tone) = if entry.is_file {
@@ -1792,10 +1850,53 @@ impl Companion {
             )
             .child(self.render_switcher(cx))
             .when(self.server.is_some(), |sidebar| {
+                let (state, tone) = self.state_label();
+                let here = self.view == View::Console;
                 sidebar
                     .child(
                         div()
-                            .mt(px(14.))
+                            .id("nav-console")
+                            .mx(px(6.))
+                            .mt(px(10.))
+                            .h(px(32.))
+                            .px(px(10.))
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(px(8.))
+                            .rounded(px(6.))
+                            .cursor_pointer()
+                            .text_size(px(13.))
+                            .text_color(if here { ui::text() } else { ui::secondary() })
+                            .when(here, |row| row.bg(ui::hover()))
+                            .when(!here, |row| {
+                                row.hover(|style| style.bg(ui::tint(0xffffff, 0.045)))
+                            })
+                            .child(ui::icon(
+                                "terminal",
+                                15.,
+                                if here { ui::text() } else { ui::faint() },
+                            ))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .child("Console"),
+                            )
+                            .child(div().size(px(6.)).rounded_full().bg(tone))
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(ui::faint())
+                                    .child(state),
+                            )
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.show_console(window, cx)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .mt(px(10.))
                             .pr(px(10.))
                             .flex()
                             .items_center()
@@ -2445,6 +2546,7 @@ impl Render for Companion {
             .on_action(cx.listener(Self::toggle_console))
             .on_action(cx.listener(Self::new_file))
             .on_action(cx.listener(Self::new_folder))
+            .on_action(cx.listener(Self::show_console_action))
             .size_full()
             .bg(ui::canvas())
             .font_family("Geist")
@@ -2463,11 +2565,17 @@ impl Render for Companion {
                     .h_full()
                     .flex()
                     .flex_col()
-                    .child(self.render_tab_bar(window, cx))
-                    .child(self.render_body(cx))
-                    .children(self.render_report(cx))
-                    .children(self.render_console(cx))
-                    .child(self.render_status(cx)),
+                    .map(|main| {
+                        if self.view == View::Console && self.server.is_some() {
+                            main.child(self.render_console_page(window, cx))
+                        } else {
+                            main.child(self.render_tab_bar(window, cx))
+                                .child(self.render_body(cx))
+                                .children(self.render_report(cx))
+                                .children(self.render_console(cx))
+                                .child(self.render_status(cx))
+                        }
+                    }),
             )
             .children(self.render_row_menu(cx))
             .children(self.render_confirm_delete(cx))
@@ -2483,6 +2591,9 @@ impl Companion {
         let server = |name: &str, id: &str| ServerInfo {
             identifier: id.into(),
             name: name.into(),
+            memory_mb: 4096,
+            disk_mb: 20480,
+            cpu: 200,
         };
         self.servers = vec![
             server("PixelSMP", "1a2b3c4d"),
@@ -2495,6 +2606,24 @@ impl Companion {
         }
         self.server = Some(self.servers[0].clone());
         self.conn = Conn::Live;
+        self.view = View::Files;
+        self.console_conn = ConsoleConn::Connected;
+        self.console_lines = crate::demo::CONSOLE.lines().map(str::to_owned).collect();
+        self.set_state(ServerState::Running, cx);
+        for i in 0..60u64 {
+            let wave = ((i as f64) / 6.).sin();
+            self.on_stats(crate::api::Stats {
+                memory_bytes: (2_300_000_000. + 250_000_000. * wave + i as f64 * 4_000_000.) as u64,
+                cpu: 38. + 22. * wave + if i % 17 == 0 { 70. } else { 0. },
+                disk_bytes: 3_600_000_000,
+                rx_bytes: i * 180_000,
+                tx_bytes: i * 1_250_000,
+                uptime_ms: 8_040_000 + i * 1000,
+            });
+        }
+        if let Some(usage) = self.usage.as_mut() {
+            usage.demo_rates(181_000., 1_270_000.);
+        }
         let entry = |name: &str, is_file: bool| FileEntry {
             name: name.into(),
             is_file,
@@ -2622,11 +2751,38 @@ impl Companion {
                 self.editor
                     .update(cx, |editor, cx| editor.set_marks(marks, cx));
             }
+            "page" => {
+                self.view = View::Console;
+                self.page_scroll.scroll_to_bottom();
+                self.console_field.update(cx, |field, cx| {
+                    field.set("say Restarting in 5 minutes", 27..27, cx)
+                });
+            }
+            "queued" => {
+                self.view = View::Console;
+                self.set_state(ServerState::Offline, cx);
+                self.samples.clear();
+                self.console_lines.clear();
+                self.queued = Some(QueuedStart {
+                    queued: true,
+                    cancellable: true,
+                    position: Some(3),
+                    message: "Your server is number 3 in the startup queue.".into(),
+                    priority: Some("Ultra".into()),
+                });
+            }
+            "stopping" => {
+                self.view = View::Console;
+                self.set_state(ServerState::Stopping, cx);
+                self.kill_armed = Some(std::time::Instant::now() + Duration::from_secs(600));
+                self.power_notice = Some(
+                    "You already have a restart in progress on SkyblockLab. Wait for it to finish."
+                        .into(),
+                );
+                self.page_scroll.scroll_to_bottom();
+            }
             "console" => {
                 self.console_open = true;
-                self.console_conn = ConsoleConn::Connected;
-                self.power = Some("running".into());
-                self.console_lines = crate::demo::CONSOLE.lines().map(str::to_owned).collect();
                 self.console_scroll.scroll_to_bottom();
                 self.console_field
                     .update(cx, |field, cx| field.set("sk reload kits", 14..14, cx));

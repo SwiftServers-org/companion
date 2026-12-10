@@ -2,6 +2,20 @@
 
 `scripts/release.sh` uses the section for the version being released as the release notes.
 
+## 0.5.0
+
+- A Console page for each server, and where the app opens when you pick a server. It has:
+  - The server's state and uptime at the top, with the power buttons that fit it: Start when
+    it's off, Restart and Stop while it runs, and Force stop (with a second click to confirm)
+    while it starts or stops.
+  - Live CPU, memory, disk and network use, with the last minute of CPU and memory drawn as a
+    graph.
+  - Your place in the startup queue after you click Start, with a button to cancel.
+  - The whole console with a filter, a button that copies what's shown, and a Latest button when
+    you've scrolled up.
+- Console in the sidebar shows the server's state from anywhere in the app. Cmd+Shift+C (Ctrl+Shift+C
+  elsewhere) opens the page, and clicking a file goes back to the editor.
+
 ## 0.4.0
 
 - Reload Skript scripts from the editor. The Reload button (Cmd+Shift+S on a Mac, Ctrl+Shift+S

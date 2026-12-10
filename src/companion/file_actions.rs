@@ -67,7 +67,7 @@ impl Companion {
                 self.tree_error = None;
                 cx.notify();
             }
-            FieldEvent::Up | FieldEvent::Down => {}
+            FieldEvent::Changed(_) | FieldEvent::Up | FieldEvent::Down => {}
         }
     }
 

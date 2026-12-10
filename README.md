@@ -20,8 +20,9 @@ macOS, Windows and Linux.
   problem to jump to its line.
 - Create, rename and delete files and folders from the file tree (right-click a row). Deleted
   files go to the panel's recycle bin for a day.
-- A console under the editor (Ctrl+` or Console in the status bar) with the server's colours and
-  your command history.
+- A Console page with the server's state, Start, Restart, Stop and Force stop, live CPU, memory,
+  disk and network use, the startup queue, and the console with a filter and command history.
+  There's also a smaller console under the editor (Ctrl+`).
 - Autocomplete from the words in the file (and Skript's keywords in `.sk` files).
 - Optional AI suggestions, which use the same feature as the panel's file editor. They're off until
   you turn them on, because they send the code around your cursor to the AI.
@@ -142,13 +143,14 @@ A few things made cross-compiling work:
 `cargo run --features demo` with `SWIFT_DEMO=main` fills the window with sample servers, files and
 a couple of fake collaborators, so you can work on the interface without a panel. Other screens:
 `servers`, `empty`, `suggest`, `ghost`, `find`, `ask`, `dirty`, `report` (a Skript reload with
-problems), `console`, `menu` (the file tree's menu and a rename) and `delete`.
+problems), `console` (the console under the editor), `page` (the Console page), `queued`, `stopping`, `menu`
+(the file tree's menu and a rename) and `delete`.
 
 ## Code
 
 | | |
 |---|---|
-| `src/companion/` | The window: sign-in, sidebar, file tree, tab bar, status bar (`mod.rs`), with the console pane, Skript reloads and file actions in their own files |
+| `src/companion/` | The window: sign-in, sidebar, file tree, tab bar, status bar (`mod.rs`), with the Console page, the console pane, Skript reloads and file actions in their own files |
 | `src/editor.rs` | The editor: drawing, input, selections, find, autocomplete, AI suggestions |
 | `src/live.rs` | The live editing connection and the shared document (yrs) |
 | `src/console.rs` | The server console: Wings' websocket and its colour codes |

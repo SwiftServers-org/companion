@@ -11,6 +11,8 @@ use gpui::{
 use crate::ui;
 
 pub enum FieldEvent {
+    /// The text changed while typing.
+    Changed(String),
     Submit(String),
     Cancel,
     Up,
@@ -51,6 +53,11 @@ impl Field {
         cx.notify();
     }
 
+    pub fn set_placeholder(&mut self, placeholder: &'static str, cx: &mut Context<Self>) {
+        self.placeholder = placeholder.into();
+        cx.notify();
+    }
+
     fn previous(&self, at: usize) -> usize {
         self.text[..at]
             .char_indices()
@@ -80,6 +87,7 @@ impl Field {
             keys.modifiers.control
         };
         let collapsed = self.selected.is_empty();
+        let before = self.text.clone();
         match keys.key.as_str() {
             "enter" => cx.emit(FieldEvent::Submit(self.text.clone())),
             "escape" => cx.emit(FieldEvent::Cancel),
@@ -148,6 +156,9 @@ impl Field {
             }
         }
         cx.stop_propagation();
+        if self.text != before {
+            cx.emit(FieldEvent::Changed(self.text.clone()));
+        }
         cx.notify();
     }
 }

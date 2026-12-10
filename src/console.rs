@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use tungstenite::Message as WsMessage;
 use tungstenite::client::IntoClientRequest;
 
-use crate::api::{Api, USER_AGENT};
+use crate::api::{Api, Stats, USER_AGENT};
 use crate::live::{set_timeout, would_block};
 
 const RETRY: [u64; 5] = [1, 2, 5, 10, 30];
@@ -23,6 +23,7 @@ pub enum Event {
     Line(String),
     /// Wings' power state: `running`, `starting`, `stopping` or `offline`.
     State(String),
+    Stats(Stats),
     /// The connection dropped; `reason` is set when it won't come back by itself.
     Closed {
         reason: Option<String>,
@@ -135,6 +136,11 @@ fn session(
                 }
             }
             "status" => events.send_blocking(Event::State(first()))?,
+            "stats" => {
+                if let Ok(stats) = serde_json::from_str::<Value>(&first()) {
+                    events.send_blocking(Event::Stats(Stats::from_json(&stats)))?;
+                }
+            }
             "token expiring" => {
                 if let Ok((token, _)) = api.console_socket(server) {
                     send(&mut socket, "auth", json!([token]))?;

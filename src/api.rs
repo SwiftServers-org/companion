@@ -20,6 +20,79 @@ pub struct Api {
 pub struct ServerInfo {
     pub identifier: String,
     pub name: String,
+    /// The plan's limits, as the panel stores them: MiB and percent of one core. 0 is unlimited.
+    pub memory_mb: u64,
+    pub disk_mb: u64,
+    pub cpu: u64,
+}
+
+/// What Wings reports about a running server, about once a second.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Stats {
+    pub memory_bytes: u64,
+    /// Percent of one core.
+    pub cpu: f64,
+    pub disk_bytes: u64,
+    pub rx_bytes: u64,
+    pub tx_bytes: u64,
+    pub uptime_ms: u64,
+}
+
+impl Stats {
+    /// Reads Wings' `stats` event and the panel's `/resources` answer, which use the same fields
+    /// apart from the uptime's name.
+    pub fn from_json(value: &Value) -> Stats {
+        let number = |value: &Value| value.as_f64().unwrap_or(0.) as u64;
+        Stats {
+            memory_bytes: number(&value["memory_bytes"]),
+            cpu: value["cpu_absolute"].as_f64().unwrap_or(0.),
+            disk_bytes: number(&value["disk_bytes"]),
+            rx_bytes: number(&value["network"]["rx_bytes"]).max(number(&value["network_rx_bytes"])),
+            tx_bytes: number(&value["network"]["tx_bytes"]).max(number(&value["network_tx_bytes"])),
+            uptime_ms: number(&value["uptime"]),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Power {
+    Start,
+    Restart,
+    Stop,
+    Kill,
+}
+
+impl Power {
+    fn signal(self) -> &'static str {
+        match self {
+            Power::Start => "start",
+            Power::Restart => "restart",
+            Power::Stop => "stop",
+            Power::Kill => "kill",
+        }
+    }
+}
+
+/// Where a start stands in the panel's startup queue.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct QueuedStart {
+    pub queued: bool,
+    pub cancellable: bool,
+    pub position: Option<u64>,
+    pub message: String,
+    pub priority: Option<String>,
+}
+
+impl QueuedStart {
+    fn from_json(value: &Value) -> QueuedStart {
+        QueuedStart {
+            queued: value["queued"].as_bool().unwrap_or(false),
+            cancellable: value["cancellable"].as_bool().unwrap_or(false),
+            position: value["position"].as_u64(),
+            message: value["message"].as_str().unwrap_or_default().to_owned(),
+            priority: value["priority_rank"].as_str().map(str::to_owned),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -130,9 +203,13 @@ impl Api {
             .iter()
             .filter_map(|item| {
                 let attributes = &item["attributes"];
+                let limit = |name: &str| attributes["limits"][name].as_u64().unwrap_or(0);
                 Some(ServerInfo {
                     identifier: attributes["identifier"].as_str()?.to_owned(),
                     name: attributes["name"].as_str().unwrap_or("Server").to_owned(),
+                    memory_mb: limit("memory"),
+                    disk_mb: limit("disk"),
+                    cpu: limit("cpu"),
                 })
             })
             .collect())
@@ -200,6 +277,52 @@ impl Api {
             .send_json(body)
             .map_err(|error| anyhow!("Couldn't reach the panel: {error}"))?;
         Self::check(response)
+    }
+
+    /// Sends a power action. A start (or a restart of a stopped server) joins the panel's startup
+    /// queue, and then comes back with its place in it.
+    pub fn power(&self, server: &str, power: Power) -> Result<Option<QueuedStart>> {
+        let body = self.post(
+            server,
+            "/power",
+            serde_json::json!({ "signal": power.signal() }),
+        )?;
+        Ok((body["startup_queue"] == true).then(|| QueuedStart::from_json(&body)))
+    }
+
+    pub fn queued_start(&self, server: &str) -> Result<QueuedStart> {
+        let body = self.get(
+            &format!("/api/client/servers/{server}/power/startup-queue"),
+            &[],
+        )?;
+        Ok(QueuedStart::from_json(&body))
+    }
+
+    pub fn cancel_queued_start(&self, server: &str) -> Result<()> {
+        let response = self
+            .agent
+            .delete(format!(
+                "{}/api/client/servers/{server}/power/startup-queue",
+                self.base
+            ))
+            .header("Authorization", format!("Bearer {}", self.key))
+            .header("Accept", "application/json")
+            .call()
+            .map_err(|error| anyhow!("Couldn't reach the panel: {error}"))?;
+        Self::check(response).map(|_| ())
+    }
+
+    /// The server's state and usage right now, for before the console has said anything.
+    pub fn resources(&self, server: &str) -> Result<(String, Stats)> {
+        let body = self.get(&format!("/api/client/servers/{server}/resources"), &[])?;
+        let attributes = &body["attributes"];
+        Ok((
+            attributes["current_state"]
+                .as_str()
+                .unwrap_or("offline")
+                .to_owned(),
+            Stats::from_json(&attributes["resources"]),
+        ))
     }
 
     /// Runs a console command, as the panel's console does.
