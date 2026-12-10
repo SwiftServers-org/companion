@@ -18,6 +18,7 @@ tag="v$version"
 fail() { echo "release: $*" >&2; exit 1; }
 [ "$(git branch --show-current)" = main ] || fail "not on main"
 [ -z "$(git status --porcelain)" ] || fail "uncommitted changes"
+git ls-files | grep -qE '^(target[^/]*|dist)/' && fail "build output is committed; remove it and add the folder to .gitignore"
 git fetch -q --tags origin main
 [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ] || fail "main isn't the same as origin/main; push or pull first"
 git rev-parse -q --verify "refs/tags/$tag" >/dev/null && fail "$tag already exists; bump the version in Cargo.toml"
