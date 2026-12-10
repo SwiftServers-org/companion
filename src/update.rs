@@ -9,8 +9,12 @@
 //! `ditto`, which keeps the signature intact). Windows can't overwrite a running .exe but can
 //! rename it, so the old one is moved aside and deleted on the next launch.
 //!
+//! On Linux only the AppImage updates itself (the file is replaced, like the Windows .exe);
+//! .deb, .rpm and .tar.gz installs belong to the package manager or the user.
+//!
 //! When the app can't write where it's installed (macOS running it from a read-only translocated
-//! copy, or a protected folder on Windows), we only point the user at the download.
+//! copy, a protected folder on Windows, a packaged Linux install), we only point the user at the
+//! download.
 
 use std::fs;
 use std::io::{Read, Write};
@@ -28,7 +32,9 @@ pub const RELEASES_PAGE: &str = "https://github.com/SwiftServers-org/companion/r
 const ASSET: &str = "SwiftServers-Companion.zip";
 #[cfg(windows)]
 const ASSET: &str = "SwiftServers-Companion.exe";
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(target_os = "linux")]
+const ASSET: &str = "SwiftServers-Companion-x86_64.AppImage";
+#[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
 const ASSET: &str = "";
 
 #[derive(Deserialize)]
@@ -66,9 +72,9 @@ struct Download {
 #[derive(Clone, Debug)]
 pub struct Staged {
     pub version: String,
-    /// The new .app (macOS) or .exe (Windows), sitting next to the installed one.
+    /// The new .app, .exe or .AppImage, sitting next to the installed one.
     new: PathBuf,
-    /// The installed .app or .exe it replaces.
+    /// The installed copy it replaces.
     installed: PathBuf,
 }
 
@@ -195,7 +201,7 @@ fn fetch(download: &Download, path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The installed .app bundle (macOS) or .exe (Windows).
+/// The installed .app bundle (macOS), .exe (Windows) or AppImage (Linux).
 fn installed_path() -> Result<PathBuf> {
     let exe = std::env::current_exe()?.canonicalize()?;
     if cfg!(target_os = "macos") {
@@ -214,6 +220,12 @@ fn installed_path() -> Result<PathBuf> {
         Ok(app.to_path_buf())
     } else if cfg!(windows) {
         Ok(exe)
+    } else if cfg!(target_os = "linux") {
+        // The AppImage runtime tells us where the .AppImage file is; without it this is a
+        // package or a plain binary, which we leave alone.
+        let appimage =
+            std::env::var_os("APPIMAGE").ok_or_else(|| anyhow!("installed by a package"))?;
+        Ok(PathBuf::from(appimage))
     } else {
         bail!("updates aren't supported on this platform")
     }
@@ -239,7 +251,23 @@ fn unpack(zip: &Path, staging: &Path) -> Result<PathBuf> {
 
 #[cfg(not(target_os = "macos"))]
 fn unpack(file: &Path, _: &Path) -> Result<PathBuf> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(file, fs::Permissions::from_mode(0o755))?;
+    }
     Ok(file.to_path_buf())
+}
+
+/// Where the replaced copy is parked until it can be deleted.
+fn old_name() -> &'static str {
+    if cfg!(target_os = "macos") {
+        ".swift-companion-old.app"
+    } else if cfg!(windows) {
+        ".swift-companion-old.exe"
+    } else {
+        ".swift-companion-old.AppImage"
+    }
 }
 
 /// Swaps the staged update in place of the installed app. The running process keeps working,
@@ -249,11 +277,7 @@ pub fn install(staged: &Staged) -> Result<()> {
         .installed
         .parent()
         .ok_or_else(|| anyhow!("no parent folder"))?;
-    let old = dir.join(if cfg!(windows) {
-        ".swift-companion-old.exe"
-    } else {
-        ".swift-companion-old.app"
-    });
+    let old = dir.join(old_name());
     remove(&old);
     fs::rename(&staged.installed, &old).context("couldn't move the old version aside")?;
     if let Err(error) = fs::rename(&staged.new, &staged.installed) {
@@ -290,8 +314,7 @@ pub fn relaunch(staged: &Staged) {
     }
 }
 
-/// Removes what earlier updates left behind: the old .exe on Windows, and any half-finished
-/// download folders.
+/// Removes what earlier updates left behind: the replaced copy, and any half-finished downloads.
 pub fn clean_up() {
     let Ok(installed) = installed_path() else {
         return;
@@ -299,8 +322,7 @@ pub fn clean_up() {
     let Some(dir) = installed.parent() else {
         return;
     };
-    remove(&dir.join(".swift-companion-old.exe"));
-    remove(&dir.join(".swift-companion-old.app"));
+    remove(&dir.join(old_name()));
     if let Ok(entries) = fs::read_dir(dir) {
         for entry in entries.flatten() {
             if entry

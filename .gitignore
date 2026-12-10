@@ -1,4 +1,5 @@
 /target
 /target-macos
 /target-windows
+/target-linux
 /dist

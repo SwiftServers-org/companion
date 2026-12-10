@@ -5,7 +5,7 @@ here while a friend has it open in the panel and you're both editing the same co
 each other's cursors and changes as they happen, and saving goes through the panel like normal.
 
 It's built with [GPUI](https://www.gpui.rs), the UI framework behind the Zed editor, and runs on
-macOS and Windows.
+macOS, Windows and Linux.
 
 ## What it does
 
@@ -22,8 +22,22 @@ macOS and Windows.
 ## Download
 
 Grab the latest build from [Releases](https://github.com/SwiftServers-org/companion/releases):
-`SwiftServers-Companion.dmg` for macOS (Apple Silicon and Intel) or
-`SwiftServers-Companion.exe` for Windows.
+
+| | |
+|---|---|
+| macOS (Apple Silicon and Intel) | `SwiftServers-Companion.dmg` |
+| Windows | `SwiftServers-Companion.exe` |
+| Linux, any distribution | `SwiftServers-Companion-x86_64.AppImage` |
+| Debian, Ubuntu, Mint | `swift-companion_<version>_amd64.deb` |
+| Fedora, openSUSE | `swift-companion-<version>.x86_64.rpm` |
+| Linux, plain binary | `swift-companion-<version>-linux-x86_64.tar.gz` |
+
+On Linux the AppImage is the one that updates itself. Make it executable
+(`chmod +x SwiftServers-Companion-x86_64.AppImage`) and run it. Ubuntu 22.04 and later need
+`libfuse2` for AppImages (`sudo apt install libfuse2`). The .deb and .rpm install with your package
+manager (`sudo apt install ./swift-companion_*.deb`, `sudo dnf install ./swift-companion-*.rpm`) and
+the app then tells you when there's a new version to download. Linux builds need glibc 2.35 or
+newer (Ubuntu 22.04, Debian 12, Fedora 36 and later).
 
 After that the app keeps itself up to date: it checks for a new version each time it starts,
 downloads it in the background, and installs it when you restart or quit. Nothing restarts
@@ -42,11 +56,12 @@ panel shows the same code and click Allow. The app then gets an API key named
 "SwiftServers Companion" on your account. To sign the app out from elsewhere, delete that key in
 the panel under Account, API keys.
 
-Settings are stored in `~/Library/Application Support/SwiftServers Companion` on macOS and
-`%APPDATA%\SwiftServers Companion` on Windows.
+Settings are stored in `~/Library/Application Support/SwiftServers Companion` on macOS,
+`%APPDATA%\SwiftServers Companion` on Windows and `~/.config/swift-companion` on Linux.
 
 If sign-in fails with a connection error, run the app with `--check-connection`. It writes the
-exact error to `companion-check.txt` in the current folder.
+exact error to `companion-check.txt` in the current folder. Running it with `RUST_LOG=info` prints
+what it's doing, which helps with anything else.
 
 ## Keyboard shortcuts
 
@@ -69,7 +84,8 @@ On Windows, use Ctrl where this says Cmd.
 
 You need a recent stable Rust.
 
-On a Mac or a Windows PC, `cargo run --release` is all it takes. On Windows the build compiles
+On a Mac, a Windows PC or Linux, `cargo run --release` is all it takes. Linux needs the X11,
+Wayland, xkbcommon, Vulkan and fontconfig development packages (see `docker/linux.Dockerfile`). On Windows the build compiles
 GPUI's shaders with `fxc.exe` from the Windows SDK, which comes with the Visual Studio build tools.
 
 ### Cross-compiling from Linux
@@ -85,9 +101,13 @@ scripts/package-macos.sh          # universal .app, .dmg and .zip in dist/
 
 # Windows
 scripts/build-windows.sh          # dist/SwiftServers-Companion.exe
+
+# Linux: AppImage, .deb, .rpm and .tar.gz in dist/, then a start-up check under Xvfb
+scripts/build-linux.sh
 ```
 
 The first run of each script builds its Docker image (in `docker/`), which takes a few minutes.
+The Linux one is built on Ubuntu 22.04 so the binary runs on older distributions too.
 After that a build takes about a minute.
 
 A few things made cross-compiling work:

@@ -23,6 +23,8 @@ use gpui::{
 actions!(app, [Quit, Hide, HideOthers, ShowAll]);
 
 fn main() {
+    // Quiet unless RUST_LOG is set, e.g. `RUST_LOG=info` when something doesn't work.
+    env_logger::init();
     // rustls deprecated its ring provider in favour of aws-lc-rs, which is much harder to
     // cross-compile for Windows. ring is still fine for a TLS client.
     #[cfg(windows)]
@@ -149,6 +151,9 @@ fn main() {
                         traffic_light_position: Some(point(px(18.), px(19.))),
                     }),
                     window_min_size: Some(size(px(760.), px(480.))),
+                    // Matches StartupWMClass in the Linux .desktop file, so docks group the window
+                    // under the app's icon.
+                    app_id: Some("swift-companion".into()),
                     ..Default::default()
                 },
                 |window, cx| cx.new(|cx| companion::Companion::new(window, cx)),

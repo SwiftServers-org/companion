@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=SwiftServers Companion
+GenericName=Server File Editor
+Comment=Edit your SwiftServers server files, live with people in the panel
+Exec=swift-companion %U
+Icon=swift-companion
+Terminal=false
+Categories=Development;TextEditor;
+Keywords=minecraft;server;skript;editor;
+StartupWMClass=swift-companion

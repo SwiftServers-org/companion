@@ -2,6 +2,12 @@
 
 `scripts/release.sh` uses the section for the version being released as the release notes.
 
+## 0.3.0
+
+- Linux builds: an AppImage that updates itself like the macOS and Windows apps, plus a .deb, an
+  .rpm and a plain .tar.gz. Package installs tell you when a new version is out.
+- Set `RUST_LOG=info` to see what the app is doing when something goes wrong.
+
 ## 0.2.0
 
 - Automatic updates. The app checks for a new version when it starts and every few hours,

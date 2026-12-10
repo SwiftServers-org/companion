@@ -1,6 +1,6 @@
 [package]
 name = "swift-companion"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 publish = false
 license = "MIT"
@@ -10,6 +10,7 @@ repository = "https://github.com/SwiftServers-org/companion"
 [dependencies]
 anyhow = "1"
 async-channel = "2"
+env_logger = { version = "0.11", default-features = false }
 gpui = "0.3"
 gpui_platform = { version = "0.3", default-features = false, features = ["runtime_shaders", "font-kit"] }
 serde = { version = "1", features = ["derive"] }
@@ -42,6 +43,37 @@ gpui_platform_apple = { path = "vendor/gpui_platform_apple" }
 # GPUI is built for Linux too, but only macOS and Windows are tested.
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui_platform = { version = "0.3", default-features = false, features = ["x11", "wayland"] }
+
+[package.metadata.deb]
+name = "swift-companion"
+maintainer = "SwiftServers <support@swiftservers.org>"
+copyright = "2026 SwiftServers"
+extended-description = "Edit your SwiftServers server files from the desktop, live with anyone who has them open in the panel."
+section = "devel"
+# GPUI loads Vulkan (or EGL for OpenGL) and Wayland at runtime, so dpkg can't see those.
+depends = "$auto, libvulkan1, libegl1, libwayland-client0, libxkbcommon-x11-0"
+assets = [
+    ["target/release/swift-companion", "usr/bin/", "755"],
+    ["package/linux/swift-companion.desktop", "usr/share/applications/", "644"],
+    ["target/linux-icons/256.png", "usr/share/icons/hicolor/256x256/apps/swift-companion.png", "644"],
+    ["target/linux-icons/512.png", "usr/share/icons/hicolor/512x512/apps/swift-companion.png", "644"],
+]
+
+[package.metadata.generate-rpm]
+name = "swift-companion"
+
+assets = [
+    { source = "target/release/swift-companion", dest = "/usr/bin/swift-companion", mode = "755" },
+    { source = "package/linux/swift-companion.desktop", dest = "/usr/share/applications/swift-companion.desktop", mode = "644" },
+    { source = "target/linux-icons/256.png", dest = "/usr/share/icons/hicolor/256x256/apps/swift-companion.png", mode = "644" },
+    { source = "target/linux-icons/512.png", dest = "/usr/share/icons/hicolor/512x512/apps/swift-companion.png", mode = "644" },
+]
+
+[package.metadata.generate-rpm.requires]
+vulkan-loader = "*"
+libglvnd-egl = "*"
+libwayland-client = "*"
+libxkbcommon-x11 = "*"
 
 [profile.release]
 strip = true

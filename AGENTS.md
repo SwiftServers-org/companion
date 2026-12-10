@@ -18,14 +18,17 @@ with people in the panel. Read README.md first; this file is about how to work o
 
 1. Work on a branch, or straight on `main` for small fixes. Keep `main` releasable.
 2. Run `cargo fmt`, then `MACOS_SDK=/path/to/MacOSX.sdk scripts/check.sh` before committing. It
-   checks formatting and runs clippy for macOS (with and without `--features demo`) and Windows,
-   with warnings as errors. Windows-only code (`cfg(windows)`) is only checked by the Windows
+   checks formatting and runs clippy for macOS (with and without `--features demo`), Windows and
+   Linux, with warnings as errors. Windows-only code (`cfg(windows)`) is only checked by the Windows
    pass. On a Mac, `cargo fmt && cargo clippy --release` covers the macOS part.
-3. Build what you touched: `scripts/build-macos.sh aarch64-apple-darwin` and/or
-   `scripts/build-windows.sh`.
-4. UI changes: you can't run the app on the Linux build machine, so say so instead of claiming
-   you looked at it, and ask for a screenshot. `--features demo` gives sample data for whoever
-   runs it.
+3. Build what you touched: `scripts/build-macos.sh aarch64-apple-darwin`,
+   `scripts/build-windows.sh` and/or `scripts/build-linux.sh`.
+4. UI changes: look at them. The Linux build runs under Xvfb, so you can screenshot it with the
+   demo data (GPUI draws the same on every platform). Software Vulkan draws nothing on Xvfb, so
+   hide it to get OpenGL: in the `companion-linux` image, start `Xvfb :9`, then run
+   `VK_ICD_FILENAMES=/none DISPLAY=:9 SWIFT_DEMO=main target/release/swift-companion` (built with
+   `--features demo`) and `import -display :9 -window root shot.png`. Mac-only and Windows-only
+   behaviour (menus, title bar, updates) still needs someone on that platform.
 
 ## Releasing
 
@@ -37,9 +40,10 @@ machine with Docker. **Don't add GitHub Actions workflows** for building or rele
 3. Commit, push to `main`.
 4. `MACOS_SDK=/path/to/MacOSX.sdk scripts/release.sh`
 
-The script checks the tree is clean and pushed, builds macOS (both chips) and Windows, tags
-`v<version>` and creates the release with the `.dmg`, `.zip` and `.exe` attached and marked as
-latest. If it fails before the tag is pushed, fix the cause and rerun. If it fails after, delete
+The script checks the tree is clean and pushed, builds macOS (both chips), Windows and Linux,
+tags `v<version>` and creates the release with every file attached (.dmg, .zip, .exe, AppImage,
+.deb, .rpm, .tar.gz) and marked as latest. The Linux build fails the release if the app doesn't
+draw a window under Xvfb. If it fails before the tag is pushed, fix the cause and rerun. If it fails after, delete
 the tag and draft release (`git push origin :refs/tags/v<version>`, `gh release delete`) and run
 it again.
 

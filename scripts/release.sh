@@ -5,7 +5,7 @@
 #
 # Before running: bump `version` in Cargo.toml, add a matching `## <version>` section to
 # CHANGELOG.md, commit both and push to main. The script refuses anything else, tags the
-# commit as v<version>, and uploads the .dmg, .zip and .exe. Releases are made here on
+# commit as v<version>, and uploads the macOS, Windows and Linux builds. Releases are made here on
 # purpose, not in GitHub Actions.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -31,8 +31,17 @@ scripts/build-macos.sh aarch64-apple-darwin
 scripts/build-macos.sh x86_64-apple-darwin
 scripts/package-macos.sh
 scripts/build-windows.sh
+scripts/build-linux.sh
 
-files=(dist/SwiftServers-Companion.dmg dist/SwiftServers-Companion.zip dist/SwiftServers-Companion.exe)
+files=(
+  dist/SwiftServers-Companion.dmg
+  dist/SwiftServers-Companion.zip
+  dist/SwiftServers-Companion.exe
+  dist/SwiftServers-Companion-x86_64.AppImage
+  "dist/swift-companion_${version}_amd64.deb"
+  "dist/swift-companion-${version}.x86_64.rpm"
+  "dist/swift-companion-${version}-linux-x86_64.tar.gz"
+)
 for file in "${files[@]}"; do [ -s "$file" ] || fail "$file is missing"; done
 
 git tag -a "$tag" -m "$version"
