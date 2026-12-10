@@ -1,0 +1,46 @@
+[package]
+name = "swift-companion"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Edit your SwiftServers server files from the desktop, live with people in the panel"
+repository = "https://github.com/SwiftServers-org/companion"
+
+[dependencies]
+anyhow = "1"
+async-channel = "2"
+gpui = "0.3"
+gpui_platform = { version = "0.3", default-features = false, features = ["runtime_shaders", "font-kit"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tungstenite = { version = "0.30", features = ["native-tls"] }
+regex = "1"
+syntect = { version = "5", default-features = false, features = ["default-fancy"] }
+two-face = { version = "0.5", default-features = false, features = ["syntect-fancy"] }
+ureq = { version = "3", default-features = false, features = ["native-tls", "json"] }
+yrs = { version = "0.28.1", features = ["sync"] }
+
+# On Windows the HTTP client uses rustls instead of SChannel, which rejected the panel's
+# certificate chain on some machines.
+[target.'cfg(windows)'.dependencies]
+ureq = { version = "3", default-features = false, features = ["native-tls", "json", "rustls-no-provider", "rustls-webpki-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+
+[build-dependencies]
+embed-resource = "3"
+
+[features]
+# Fills the window with sample servers and files, for working on the UI without a panel.
+# Run with SWIFT_DEMO=main (or servers, empty, suggest, ghost, find, ask, dirty).
+demo = []
+
+[patch.crates-io]
+gpui_platform_apple = { path = "vendor/gpui_platform_apple" }
+
+# GPUI is built for Linux too, but only macOS and Windows are tested.
+[target.'cfg(target_os = "linux")'.dependencies]
+gpui_platform = { version = "0.3", default-features = false, features = ["x11", "wayland"] }
+
+[profile.release]
+strip = true
+lto = "thin"

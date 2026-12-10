@@ -1,0 +1,1970 @@
+//! The main window: sign-in, the sidebar (server switcher, file tree, who's online) and the
+//! editor with its tab bar and status bar. Layout follows the panel's Files page.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use gpui::{
+    AnyElement, Context, Entity, FocusHandle, Focusable, Image, ImageFormat, IntoElement,
+    MouseButton, SharedString, Task, Window, actions, deferred, div, img, prelude::*, px, rgb,
+};
+use serde_json::{Value, json};
+
+use crate::api::{self, Api, FileEntry, PendingSignIn, ServerInfo, SignInState};
+use crate::config::{self, Config};
+use crate::editor::{Ai, Editor};
+use crate::live::{self, COLOURS, DocStatus, Incoming, LiveDoc, Person, Socket, normalize_path};
+use crate::ui;
+
+actions!(companion, [Save, SignOut, CloseFile]);
+
+enum Conn {
+    Connecting,
+    Live,
+    Offline,
+    Denied,
+}
+
+struct SignIn {
+    panel: String,
+    pending: Option<PendingSignIn>,
+    error: Option<String>,
+    busy: bool,
+    /// Bumped on each attempt so polling from an older attempt stops.
+    attempt: u64,
+}
+
+#[derive(Default)]
+struct DirState {
+    entries: Vec<FileEntry>,
+    loading: bool,
+    error: Option<String>,
+}
+
+pub struct Companion {
+    focus: FocusHandle,
+    sign_in: Option<SignIn>,
+    api: Option<Api>,
+    servers: Vec<ServerInfo>,
+    servers_error: Option<String>,
+    servers_loading: bool,
+    server: Option<ServerInfo>,
+    switcher_open: bool,
+    switcher_closed_at: Option<std::time::Instant>,
+    socket: Option<Socket>,
+    _pump: Option<Task<()>>,
+    conn: Conn,
+    you: Option<Person>,
+    people: Vec<Person>,
+    dirs: HashMap<String, DirState>,
+    expanded: HashSet<String>,
+    heads: HashMap<String, Option<Arc<Image>>>,
+    editor: Entity<Editor>,
+    next_doc: u32,
+    saving: bool,
+    notice: Option<String>,
+    /// `None` until the user has answered the AI prompt.
+    ai_choice: Option<bool>,
+}
+
+impl Focusable for Companion {
+    fn focus_handle(&self, _: &gpui::App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn ago(at: i64) -> String {
+    let seconds = ((now_ms() - at) / 1000).max(0);
+    match seconds {
+        0..=9 => "just now".into(),
+        10..=59 => format!("{seconds}s ago"),
+        60..=3599 => format!("{}m ago", seconds / 60),
+        _ => format!("{}h ago", seconds / 3600),
+    }
+}
+
+fn file_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+impl Companion {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Companion {
+        let editor = cx.new(Editor::new);
+        let saved = config::load();
+        let mut this = Companion {
+            focus: cx.focus_handle(),
+            sign_in: None,
+            api: None,
+            servers: Vec::new(),
+            servers_error: None,
+            servers_loading: false,
+            server: None,
+            switcher_open: false,
+            switcher_closed_at: None,
+            socket: None,
+            _pump: None,
+            conn: Conn::Connecting,
+            you: None,
+            people: Vec::new(),
+            dirs: HashMap::new(),
+            expanded: HashSet::new(),
+            heads: HashMap::new(),
+            editor,
+            next_doc: 1,
+            saving: false,
+            notice: None,
+            ai_choice: saved.as_ref().and_then(|saved| saved.ai_suggestions),
+        };
+        #[cfg(feature = "demo")]
+        if crate::demo::wanted() {
+            this.demo_seed(window, cx);
+            return this;
+        }
+        match saved {
+            Some(saved) if !saved.api_key.is_empty() => {
+                this.api = Some(Api::new(&saved.panel_url, &saved.api_key));
+                this.load_servers(cx);
+            }
+            _ => this.show_sign_in(None, window, cx),
+        }
+        this
+    }
+
+    fn show_sign_in(
+        &mut self,
+        error: Option<String>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let panel = std::env::var("SWIFT_PANEL_URL")
+            .ok()
+            .or_else(|| {
+                config::load()
+                    .map(|saved| saved.panel_url)
+                    .filter(|url| !url.is_empty())
+            })
+            .unwrap_or_else(|| config::DEFAULT_PANEL.to_owned());
+        self.sign_in = Some(SignIn {
+            panel,
+            pending: None,
+            error,
+            busy: false,
+            attempt: 0,
+        });
+        cx.notify();
+    }
+
+    /// Opens the panel's sign-in page in the browser and polls until the user allows or refuses.
+    fn start_sign_in(&mut self, cx: &mut Context<Self>) {
+        let Some(form) = self.sign_in.as_mut() else {
+            return;
+        };
+        if form.busy {
+            return;
+        }
+        form.busy = true;
+        form.error = None;
+        form.pending = None;
+        form.attempt += 1;
+        let attempt = form.attempt;
+        let panel = form.panel.clone();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let base = panel.clone();
+            let started = cx
+                .background_spawn(async move { api::start_sign_in(&base) })
+                .await;
+            let pending = match started {
+                Ok(pending) => pending,
+                Err(error) => {
+                    let _ = this.update(cx, |this, cx| {
+                        if let Some(form) = this.sign_in.as_mut() {
+                            form.busy = false;
+                            form.error = Some(error.to_string());
+                        }
+                        cx.notify();
+                    });
+                    return;
+                }
+            };
+            let url = pending.url.clone();
+            let _ = this.update(cx, |this, cx| {
+                if let Some(form) = this.sign_in.as_mut() {
+                    form.busy = false;
+                    form.pending = Some(pending.clone());
+                }
+                cx.open_url(&url);
+                cx.notify();
+            });
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(2))
+                    .await;
+                let still_waiting = this
+                    .update(cx, |this, _| {
+                        this.sign_in
+                            .as_ref()
+                            .is_some_and(|form| form.attempt == attempt && form.pending.is_some())
+                    })
+                    .unwrap_or(false);
+                if !still_waiting {
+                    return;
+                }
+                let (base, asking) = (panel.clone(), pending.clone());
+                let state = cx
+                    .background_spawn(async move { api::poll_sign_in(&base, &asking) })
+                    .await;
+                let done = this
+                    .update(cx, |this, cx| {
+                        let outcome = match state {
+                            Ok(SignInState::Pending) | Err(_) => return false,
+                            Ok(SignInState::Approved(key)) => {
+                                let _ = config::save(&Config {
+                                    panel_url: panel.clone(),
+                                    api_key: key.clone(),
+                                    ..config::load().unwrap_or_default()
+                                });
+                                this.api = Some(Api::new(&panel, &key));
+                                this.sign_in = None;
+                                this.load_servers(cx);
+                                None
+                            }
+                            Ok(SignInState::Denied) => {
+                                Some("You didn't allow the app. Try again whenever you like.")
+                            }
+                            Ok(SignInState::Expired) => Some("That sign-in expired. Start again."),
+                        };
+                        if let (Some(message), Some(form)) = (outcome, this.sign_in.as_mut()) {
+                            form.pending = None;
+                            form.error = Some(message.into());
+                        }
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(true);
+                if done {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn cancel_sign_in(&mut self, cx: &mut Context<Self>) {
+        if let Some(form) = self.sign_in.as_mut() {
+            form.pending = None;
+            form.attempt += 1;
+        }
+        cx.notify();
+    }
+
+    fn sign_out(&mut self, _: &SignOut, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_server(cx);
+        config::forget();
+        self.api = None;
+        self.servers.clear();
+        self.show_sign_in(None, window, cx);
+    }
+
+    fn load_servers(&mut self, cx: &mut Context<Self>) {
+        let Some(api) = self.api.clone() else { return };
+        self.servers_loading = true;
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_spawn(async move { api.servers() }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.servers_loading = false;
+                match result {
+                    Ok(servers) => {
+                        this.servers = servers;
+                        this.servers_error = None;
+                    }
+                    Err(error) => this.servers_error = Some(error.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    // A server
+
+    fn enter_server(&mut self, server: ServerInfo, cx: &mut Context<Self>) {
+        self.switcher_open = false;
+        if self
+            .server
+            .as_ref()
+            .is_some_and(|current| current.identifier == server.identifier)
+        {
+            return cx.notify();
+        }
+        self.leave_server(cx);
+        let Some(api) = self.api.clone() else { return };
+        let (socket, incoming) = live::connect(api, server.identifier.clone());
+        self.socket = Some(socket);
+        self.conn = Conn::Connecting;
+        self.server = Some(server);
+        self._pump = Some(cx.spawn(async move |this, cx| {
+            while let Ok(event) = incoming.recv().await {
+                if this.update(cx, |this, cx| this.on_live(event, cx)).is_err() {
+                    break;
+                }
+            }
+        }));
+        self.expanded.insert("/".into());
+        self.load_dir("/".into(), cx);
+    }
+
+    fn leave_server(&mut self, cx: &mut Context<Self>) {
+        self.close_file(cx);
+        if let Some(socket) = self.socket.take() {
+            socket.close();
+        }
+        self._pump = None;
+        self.server = None;
+        self.people.clear();
+        self.you = None;
+        self.dirs.clear();
+        self.expanded.clear();
+        cx.notify();
+    }
+
+    fn load_dir(&mut self, dir: String, cx: &mut Context<Self>) {
+        let (Some(api), Some(server)) = (self.api.clone(), self.server.clone()) else {
+            return;
+        };
+        let state = self.dirs.entry(dir.clone()).or_default();
+        state.loading = true;
+        state.error = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let path = dir.clone();
+            let result = cx
+                .background_spawn(async move { api.files(&server.identifier, &path) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let state = this.dirs.entry(dir).or_default();
+                state.loading = false;
+                match result {
+                    Ok(entries) => state.entries = entries,
+                    Err(error) => state.error = Some(error.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn toggle_dir(&mut self, dir: String, cx: &mut Context<Self>) {
+        if !self.expanded.remove(&dir) {
+            self.expanded.insert(dir.clone());
+            if !self.dirs.contains_key(&dir) {
+                self.load_dir(dir, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn refresh_tree(&mut self, cx: &mut Context<Self>) {
+        let open: Vec<String> = self.expanded.iter().cloned().collect();
+        for dir in open {
+            self.load_dir(dir, cx);
+        }
+    }
+
+    /// Fetches a player's head once and keeps it for the session.
+    fn fetch_head(&mut self, uuid: String, cx: &mut Context<Self>) {
+        if self.heads.contains_key(&uuid) {
+            return;
+        }
+        let Some(api) = self.api.clone() else { return };
+        self.heads.insert(uuid.clone(), None);
+        cx.spawn(async move |this, cx| {
+            let asked = uuid.clone();
+            let bytes = cx.background_spawn(async move { api.avatar(&asked) }).await;
+            if let Ok(bytes) = bytes {
+                let _ = this.update(cx, |this, cx| {
+                    this.heads.insert(
+                        uuid,
+                        Some(Arc::new(Image::from_bytes(ImageFormat::Png, bytes))),
+                    );
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn open_file(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        let path = normalize_path(&path);
+        if self
+            .editor
+            .read(cx)
+            .doc
+            .as_ref()
+            .is_some_and(|doc| doc.path == path)
+        {
+            return;
+        }
+        self.close_file(cx);
+        let Some(socket) = self.socket.clone() else {
+            return;
+        };
+        let number = self.next_doc;
+        self.next_doc += 1;
+        let doc = LiveDoc::new(number, path.clone());
+        self.editor
+            .update(cx, |editor, cx| editor.open(doc, socket.clone(), cx));
+        self.apply_ai(cx);
+        if matches!(self.conn, Conn::Live) {
+            socket.send(json!({ "t": "open", "doc": number, "path": path }));
+            socket.send(json!({ "t": "here", "path": path }));
+        }
+        self.notice = None;
+        window.focus(&self.editor.read(cx).focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    /// Points the editor's AI suggestions at the current server, enabled or not per the setting.
+    fn apply_ai(&mut self, cx: &mut Context<Self>) {
+        let ai = self
+            .api
+            .clone()
+            .zip(self.server.clone())
+            .map(|(api, server)| Ai {
+                api,
+                server: server.identifier,
+                enabled: self.ai_choice == Some(true),
+            });
+        self.editor.update(cx, |editor, cx| editor.set_ai(ai, cx));
+    }
+
+    fn choose_ai(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.ai_choice = Some(on);
+        let mut saved = config::load().unwrap_or_default();
+        saved.ai_suggestions = Some(on);
+        let _ = config::save(&saved);
+        self.apply_ai(cx);
+        cx.notify();
+    }
+
+    fn close_file(&mut self, cx: &mut Context<Self>) {
+        let closed = self.editor.update(cx, |editor, cx| editor.close(cx));
+        if let (Some(doc), Some(socket)) = (closed, &self.socket) {
+            socket.send(json!({ "t": "close", "doc": doc.number }));
+            socket.send(json!({ "t": "here", "path": Value::Null }));
+        }
+    }
+
+    fn on_live(&mut self, event: Incoming, cx: &mut Context<Self>) {
+        match event {
+            Incoming::Open => self.conn = Conn::Connecting,
+            Incoming::Closed { denied } => {
+                self.conn = if denied { Conn::Denied } else { Conn::Offline };
+                self.people.clear();
+                self.editor
+                    .update(cx, |editor, cx| editor.set_people(Vec::new(), cx));
+            }
+            Incoming::Binary(number, data) => {
+                self.editor.update(cx, |editor, cx| {
+                    if editor.doc.as_ref().is_some_and(|doc| doc.number == number) {
+                        editor.handle_binary(&data, cx);
+                    }
+                });
+            }
+            Incoming::Text(message) => self.on_message(message, cx),
+        }
+        cx.notify();
+    }
+
+    fn on_message(&mut self, message: Value, cx: &mut Context<Self>) {
+        let number = message["doc"].as_u64().map(|n| n as u32);
+        let is_ours = |this: &Self, cx: &Context<Self>| {
+            number.is_some() && this.editor.read(cx).doc.as_ref().map(|doc| doc.number) == number
+        };
+        match message["t"].as_str().unwrap_or_default() {
+            "hello" => {
+                self.you = serde_json::from_value(message["you"].clone()).ok();
+                if let Some(uuid) = self.you.as_ref().and_then(|you| you.uuid.clone()) {
+                    self.fetch_head(uuid, cx);
+                }
+                self.conn = Conn::Live;
+                if let (Some(socket), Some(doc)) = (&self.socket, &self.editor.read(cx).doc) {
+                    socket.send(json!({ "t": "open", "doc": doc.number, "path": doc.path }));
+                    socket.send(json!({ "t": "here", "path": doc.path }));
+                }
+            }
+            "people" => {
+                self.people = serde_json::from_value(message["people"].clone()).unwrap_or_default();
+                let uuids: Vec<String> =
+                    self.people.iter().filter_map(|p| p.uuid.clone()).collect();
+                for uuid in uuids {
+                    self.fetch_head(uuid, cx);
+                }
+                let people = self.people.clone();
+                self.editor
+                    .update(cx, |editor, cx| editor.set_people(people, cx));
+            }
+            "doc" if is_ours(self, cx) => {
+                let epoch = message["epoch"].as_str().map(str::to_owned);
+                let eol = message["eol"].as_str().unwrap_or("lf").to_owned();
+                let edit = message["edit"].as_bool().unwrap_or(false);
+                self.editor.update(cx, |editor, cx| {
+                    if let Some(doc) = editor.doc.as_mut() {
+                        if doc.epoch.is_some() && doc.epoch != epoch {
+                            doc.reset();
+                        }
+                        doc.epoch = epoch;
+                        doc.eol = eol;
+                        doc.can_edit = edit;
+                        doc.error = None;
+                    }
+                    editor.joined(cx);
+                });
+            }
+            "status" if is_ours(self, cx) => {
+                let status: DocStatus =
+                    serde_json::from_value(message["status"].clone()).unwrap_or_default();
+                self.editor.update(cx, |editor, _| {
+                    if let Some(doc) = editor.doc.as_mut() {
+                        if let Some(eol) = &status.eol {
+                            doc.eol = eol.clone();
+                        }
+                        doc.status = status;
+                    }
+                });
+            }
+            "doc-error" if is_ours(self, cx) => {
+                let reason = match message["reason"].as_str().unwrap_or_default() {
+                    "too-large" => "This file is over 1 MB, which live editing doesn't take.",
+                    "not-text" => "This isn't a text file.",
+                    "missing" => "This file doesn't exist any more.",
+                    "limit" => "Too many files open on this server right now.",
+                    "bad-path" => "That path isn't allowed.",
+                    _ => "The live service can't open this file right now.",
+                };
+                self.editor.update(cx, |editor, _| {
+                    if let Some(doc) = editor.doc.as_mut() {
+                        doc.error = Some(reason.into());
+                    }
+                });
+            }
+            "access" => {
+                let edit = message["edit"].as_bool().unwrap_or(false);
+                self.editor.update(cx, |editor, _| {
+                    if let Some(doc) = editor.doc.as_mut() {
+                        doc.can_edit = edit;
+                    }
+                });
+            }
+            "error" if message["reason"] == "no-access" => self.conn = Conn::Denied,
+            _ => {}
+        }
+    }
+
+    // Saving
+
+    fn save(&mut self, _: &Save, _: &mut Window, cx: &mut Context<Self>) {
+        let editor = self.editor.read(cx);
+        let Some(doc) = editor.doc.as_ref() else {
+            return;
+        };
+        if !editor.editable() || self.saving {
+            return;
+        }
+        let (Some(api), Some(server), Some(socket)) =
+            (self.api.clone(), self.server.clone(), self.socket.clone())
+        else {
+            return;
+        };
+        let number = doc.number;
+        let path = doc.path.clone();
+        let text = if doc.eol == "crlf" {
+            editor.content().replace('\n', "\r\n")
+        } else {
+            editor.content().to_owned()
+        };
+        socket.send(json!({ "t": "saving", "doc": number }));
+        self.saving = true;
+        self.notice = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { api.write(&server.identifier, &path, &text) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.saving = false;
+                match result {
+                    Ok(()) => socket.send(json!({ "t": "saved", "doc": number })),
+                    Err(error) => this.notice = Some(format!("Couldn't save: {error}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn resolve(&mut self, use_disk: bool, cx: &mut Context<Self>) {
+        if let (Some(socket), Some(doc)) = (&self.socket, &self.editor.read(cx).doc) {
+            let t = if use_disk { "use-disk" } else { "keep-ours" };
+            socket.send(json!({ "t": t, "doc": doc.number }));
+        }
+    }
+
+    fn close_file_action(&mut self, _: &CloseFile, _: &mut Window, cx: &mut Context<Self>) {
+        self.close_file(cx);
+        cx.notify();
+    }
+
+    // Drawing
+
+    fn others(&self) -> Vec<Person> {
+        let own = self.you.as_ref().map(|you| you.who.clone());
+        let mut seen = Vec::new();
+        self.people
+            .iter()
+            .filter(|person| {
+                if Some(&person.who) == own.as_ref() || seen.contains(&person.who) {
+                    return false;
+                }
+                seen.push(person.who.clone());
+                true
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// A player's head, or a square in their colour until the image arrives.
+    fn head(&self, uuid: Option<&String>, colour: u32, size: f32) -> AnyElement {
+        match uuid
+            .and_then(|uuid| self.heads.get(uuid))
+            .cloned()
+            .flatten()
+        {
+            Some(image) => img(image)
+                .size(px(size))
+                .flex_none()
+                .rounded(px(size * 0.22))
+                .into_any_element(),
+            None => div()
+                .size(px(size))
+                .flex_none()
+                .rounded(px(size * 0.22))
+                .bg(rgb(colour))
+                .into_any_element(),
+        }
+    }
+
+    /// Top strip that drags the window. On macOS it sits under the traffic lights; elsewhere the
+    /// system title bar is kept, so the strip can be shorter.
+    fn drag_strip(height: f32) -> gpui::Div {
+        let height = if cfg!(target_os = "macos") {
+            height
+        } else {
+            (height - 8.).max(0.)
+        };
+        div()
+            .h(px(height))
+            .flex_none()
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
+    }
+
+    fn render_sign_in(&self, form: &SignIn, cx: &mut Context<Self>) -> AnyElement {
+        let mut column = div()
+            .w(px(340.))
+            .flex()
+            .flex_col()
+            .items_center()
+            .child(ui::logo_mark(48.))
+            .child(
+                div()
+                    .mt(px(20.))
+                    .text_size(px(20.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(ui::text())
+                    .child(if form.pending.is_some() {
+                        "Finish in your browser"
+                    } else {
+                        "SwiftServers Companion"
+                    }),
+            );
+        match &form.pending {
+            None => {
+                column = column
+                    .child(
+                        div()
+                            .mt(px(8.))
+                            .text_size(px(13.))
+                            .line_height(px(20.))
+                            .text_color(ui::muted())
+                            .text_center()
+                            .child("Edit your server files on your computer, live with everyone who has them open in the panel."),
+                    )
+                    .child(
+                        ui::primary("sign-in", if form.busy { "Opening your browser…" } else { "Sign in with your browser" })
+                            .mt(px(28.))
+                            .w_full()
+                            .h(px(36.))
+                            .on_click(cx.listener(|this, _, _, cx| this.start_sign_in(cx))),
+                    );
+            }
+            Some(pending) => {
+                let url = pending.url.clone();
+                column = column
+                    .child(
+                        div()
+                            .mt(px(8.))
+                            .text_size(px(13.))
+                            .line_height(px(20.))
+                            .text_color(ui::muted())
+                            .text_center()
+                            .child("Check the panel shows this code, then click Allow."),
+                    )
+                    .child(
+                        div()
+                            .mt(px(24.))
+                            .w_full()
+                            .h(px(56.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(10.))
+                            .bg(ui::surface())
+                            .border_1()
+                            .border_color(ui::border())
+                            .font_family("Geist Mono")
+                            .text_size(px(22.))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(ui::text())
+                            .child(
+                                pending
+                                    .code
+                                    .chars()
+                                    .flat_map(|ch| [ch, ' '])
+                                    .collect::<String>()
+                                    .trim_end()
+                                    .to_owned(),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .mt(px(14.))
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .text_size(px(12.))
+                            .text_color(ui::faint())
+                            .child(ui::icon("loader-circle", 14., ui::faint()))
+                            .child("Waiting for you to allow it"),
+                    )
+                    .child(
+                        div()
+                            .mt(px(24.))
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.))
+                            .child(
+                                ui::secondary_button("reopen", "Open the page again")
+                                    .w_full()
+                                    .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&url))),
+                            )
+                            .child(
+                                ui::ghost("cancel", "Cancel").w_full().on_click(
+                                    cx.listener(|this, _, _, cx| this.cancel_sign_in(cx)),
+                                ),
+                            ),
+                    );
+            }
+        }
+        if let Some(error) = &form.error {
+            column = column.child(
+                div()
+                    .mt(px(16.))
+                    .text_size(px(12.))
+                    .text_color(ui::danger())
+                    .text_center()
+                    .child(error.clone()),
+            );
+        }
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(ui::canvas())
+            .child(Self::drag_strip(52.).w_full())
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .pb(px(52.))
+                    .child(column),
+            )
+            .into_any_element()
+    }
+
+    // The sidebar.
+
+    fn render_switcher(&self, cx: &mut Context<Self>) -> AnyElement {
+        let name = self.server.as_ref().map(|server| server.name.clone());
+        let row = div()
+            .id("switcher")
+            .mx(px(8.))
+            .h(px(44.))
+            .px(px(8.))
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .rounded(px(8.))
+            .cursor_pointer()
+            .hover(|style| style.bg(ui::hover()))
+            .when(self.switcher_open, |row| row.bg(ui::hover()))
+            .child(
+                div()
+                    .size(px(28.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(7.))
+                    .bg(ui::raised())
+                    .border_1()
+                    .border_color(ui::border())
+                    .child(ui::icon("server", 15., ui::muted())),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(ui::text())
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .whitespace_nowrap()
+                            .child(name.clone().unwrap_or_else(|| "Choose a server".into())),
+                    )
+                    .children(self.server.as_ref().map(|server| {
+                        div()
+                            .text_size(px(11.))
+                            .text_color(ui::faint())
+                            .child(server.identifier.clone())
+                    })),
+            )
+            .child(ui::icon("chevron-down", 14., ui::faint()))
+            .on_click(cx.listener(|this, _, _, cx| {
+                // Clicking this row while the menu is open closes it via on_mouse_down_out first,
+                // so don't let the same click open it again.
+                let just_closed = this
+                    .switcher_closed_at
+                    .is_some_and(|at| at.elapsed().as_millis() < 300);
+                this.switcher_open = !this.switcher_open && !just_closed;
+                cx.notify();
+            }));
+
+        let menu = self.switcher_open.then(|| {
+            let current = self.server.as_ref().map(|server| server.identifier.clone());
+            deferred(
+                div()
+                    .id("switcher-menu")
+                    .absolute()
+                    .top(px(48.))
+                    .left(px(8.))
+                    .w(px(244.))
+                    .max_h(px(360.))
+                    .overflow_y_scroll()
+                    .p(px(4.))
+                    .flex()
+                    .flex_col()
+                    .rounded(px(10.))
+                    .bg(ui::popover())
+                    .border_1()
+                    .border_color(ui::border())
+                    .shadow_lg()
+                    .occlude()
+                    .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                        this.switcher_open = false;
+                        this.switcher_closed_at = Some(std::time::Instant::now());
+                        cx.notify();
+                    }))
+                    .children(self.servers.iter().map(|server| {
+                        let picked = server.clone();
+                        let here = current.as_deref() == Some(server.identifier.as_str());
+                        div()
+                            .id(SharedString::from(format!("server-{}", server.identifier)))
+                            .h(px(32.))
+                            .px(px(8.))
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .rounded(px(6.))
+                            .cursor_pointer()
+                            .text_size(px(13.))
+                            .text_color(if here { ui::text() } else { ui::secondary() })
+                            .hover(|style| style.bg(ui::hover()).text_color(ui::text()))
+                            .child(ui::icon("server", 15., ui::faint()))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .whitespace_nowrap()
+                                    .child(server.name.clone()),
+                            )
+                            .children(here.then(|| ui::icon("check", 14., ui::mint())))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.enter_server(picked.clone(), cx)
+                            }))
+                    }))
+                    .children(self.servers.is_empty().then(|| {
+                        div()
+                            .px(px(8.))
+                            .py(px(6.))
+                            .text_size(px(12.))
+                            .text_color(ui::faint())
+                            .child("No servers on this account")
+                    })),
+            )
+            .with_priority(1)
+        });
+
+        div()
+            .relative()
+            .child(row)
+            .children(menu)
+            .into_any_element()
+    }
+
+    /// Flattens the expanded folders into rows, depth first.
+    fn tree_rows(&self, dir: &str, depth: usize, out: &mut Vec<(usize, String, FileEntry)>) {
+        let Some(state) = self.dirs.get(dir) else {
+            return;
+        };
+        for entry in &state.entries {
+            let path = normalize_path(&format!("{dir}/{}", entry.name));
+            out.push((depth, path.clone(), entry.clone()));
+            if !entry.is_file && self.expanded.contains(&path) {
+                self.tree_rows(&path, depth + 1, out);
+            }
+        }
+    }
+
+    fn render_tree(&self, cx: &mut Context<Self>) -> AnyElement {
+        let open_path = self
+            .editor
+            .read(cx)
+            .doc
+            .as_ref()
+            .map(|doc| doc.path.clone());
+        let others = self.others();
+        let mut rows = Vec::new();
+        self.tree_rows("/", 0, &mut rows);
+        let root = self.dirs.get("/");
+        let mut list = div()
+            .id("tree")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .pb(px(8.))
+            .flex()
+            .flex_col();
+        if let Some(error) = root.and_then(|root| root.error.clone()) {
+            list = list.child(
+                div()
+                    .px(px(16.))
+                    .py(px(6.))
+                    .text_size(px(12.))
+                    .text_color(ui::danger())
+                    .child(error),
+            );
+        } else if root.is_none_or(|root| root.loading && root.entries.is_empty()) {
+            list = list.child(
+                div()
+                    .px(px(16.))
+                    .py(px(6.))
+                    .text_size(px(12.))
+                    .text_color(ui::faint())
+                    .child("Loading files…"),
+            );
+        }
+        for (depth, path, entry) in rows {
+            let active = open_path.as_deref() == Some(path.as_str());
+            let expanded = self.expanded.contains(&path);
+            let too_big = entry.is_file && entry.size > 1024 * 1024;
+            let (glyph, tone) = if entry.is_file {
+                ui::file_icon(&entry.name)
+            } else {
+                (
+                    if expanded { "folder-open" } else { "folder" },
+                    rgb(ui::FOLDER).into(),
+                )
+            };
+            let here: Vec<u32> = others
+                .iter()
+                .filter(|person| person.path.as_deref() == Some(path.as_str()))
+                .map(|person| COLOURS[person.colour as usize % COLOURS.len()])
+                .collect();
+            let mut row = div()
+                .id(SharedString::from(format!("row-{path}")))
+                .mx(px(6.))
+                .h(px(28.))
+                .pl(px(6. + depth as f32 * 14.))
+                .pr(px(8.))
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(6.))
+                .rounded(px(6.))
+                .text_size(px(13.))
+                .cursor_pointer()
+                .child(
+                    div()
+                        .w(px(14.))
+                        .flex_none()
+                        .children((!entry.is_file).then(|| {
+                            ui::icon(
+                                if expanded {
+                                    "chevron-down"
+                                } else {
+                                    "chevron-right"
+                                },
+                                14.,
+                                ui::dim(),
+                            )
+                        })),
+                )
+                .child(ui::icon(glyph, 16., tone))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .text_color(if active {
+                            ui::text()
+                        } else if too_big {
+                            ui::dim()
+                        } else {
+                            ui::secondary()
+                        })
+                        .when(active || !entry.is_file, |name| {
+                            name.font_weight(gpui::FontWeight::MEDIUM)
+                        })
+                        .child(entry.name.clone()),
+                )
+                .children(here.into_iter().take(3).map(|colour| {
+                    div()
+                        .size(px(6.))
+                        .flex_none()
+                        .rounded_full()
+                        .bg(rgb(colour))
+                }));
+            row = if active {
+                row.bg(ui::hover())
+            } else {
+                row.hover(|style| style.bg(ui::tint(0xffffff, 0.045)))
+            };
+            row = if !entry.is_file {
+                row.on_click(cx.listener(move |this, _, _, cx| this.toggle_dir(path.clone(), cx)))
+            } else if too_big {
+                row.cursor_default()
+            } else {
+                row.on_click(
+                    cx.listener(move |this, _, window, cx| {
+                        this.open_file(path.clone(), window, cx)
+                    }),
+                )
+            };
+            list = list.child(row);
+        }
+        list.into_any_element()
+    }
+
+    fn render_people(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let others = self.others();
+        if others.is_empty() {
+            return None;
+        }
+        Some(
+            div()
+                .flex_none()
+                .pt(px(8.))
+                .pb(px(6.))
+                .border_t_1()
+                .border_color(ui::border())
+                .child(section_label("Here now"))
+                .children(others.into_iter().map(|person| {
+                    let colour = COLOURS[person.colour as usize % COLOURS.len()];
+                    let path = person.path.clone();
+                    let mut row = div()
+                        .id(SharedString::from(format!("person-{}", person.conn)))
+                        .mx(px(6.))
+                        .h(px(30.))
+                        .px(px(8.))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .rounded(px(6.))
+                        .text_size(px(13.))
+                        .child(self.head(person.uuid.as_ref(), colour, 18.))
+                        .child(
+                            div()
+                                .text_color(ui::secondary())
+                                .flex_none()
+                                .child(person.name.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .whitespace_nowrap()
+                                .text_size(px(12.))
+                                .text_color(ui::dim())
+                                .child(
+                                    path.as_deref().map(file_name).unwrap_or("Files").to_owned(),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .size(px(6.))
+                                .flex_none()
+                                .rounded_full()
+                                .bg(rgb(colour)),
+                        );
+                    if let Some(path) = path {
+                        row = row
+                            .cursor_pointer()
+                            .hover(|style| style.bg(ui::tint(0xffffff, 0.045)))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_file(path.clone(), window, cx)
+                            }));
+                    }
+                    row
+                }))
+                .into_any_element(),
+        )
+    }
+
+    fn render_account(&self, cx: &mut Context<Self>) -> AnyElement {
+        let you = self.you.as_ref();
+        div()
+            .flex_none()
+            .h(px(52.))
+            .px(px(14.))
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .border_t_1()
+            .border_color(ui::border())
+            .child(match you {
+                Some(you) => self.head(
+                    you.uuid.as_ref(),
+                    COLOURS[you.colour as usize % COLOURS.len()],
+                    26.,
+                ),
+                None => div()
+                    .size(px(26.))
+                    .flex_none()
+                    .rounded(px(6.))
+                    .bg(ui::raised())
+                    .into_any_element(),
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(ui::text())
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .whitespace_nowrap()
+                            .child(
+                                you.map(|you| you.name.clone())
+                                    .unwrap_or_else(|| "Signed in".into()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(ui::faint())
+                            .child("SwiftServers account"),
+                    ),
+            )
+            .child(
+                ui::icon_button("sign-out", "log-out")
+                    .tooltip(|_, cx| cx.new(|_| Tip("Sign out")).into())
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.sign_out(&SignOut, window, cx)),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn render_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .w(px(260.))
+            .h_full()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .bg(ui::surface())
+            .border_r_1()
+            .border_color(ui::border())
+            .child(
+                Self::drag_strip(52.)
+                    .flex()
+                    .items_center()
+                    .pl(px(if cfg!(target_os = "macos") { 86. } else { 16. }))
+                    .gap(px(8.))
+                    .child(ui::logo_mark(20.))
+                    .child(
+                        div()
+                            .text_size(px(14.))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(ui::text())
+                            .child("SwiftServers"),
+                    ),
+            )
+            .child(self.render_switcher(cx))
+            .when(self.server.is_some(), |sidebar| {
+                sidebar
+                    .child(
+                        div()
+                            .mt(px(14.))
+                            .pr(px(10.))
+                            .flex()
+                            .items_center()
+                            .child(div().flex_1().child(section_label("Files")))
+                            .child(
+                                ui::icon_button("refresh", "refresh-cw")
+                                    .tooltip(|_, cx| cx.new(|_| Tip("Refresh")).into())
+                                    .on_click(cx.listener(|this, _, _, cx| this.refresh_tree(cx))),
+                            ),
+                    )
+                    .child(self.render_tree(cx))
+            })
+            .when(self.server.is_none(), |sidebar| {
+                sidebar.child(div().flex_1())
+            })
+            .children(self.render_people(cx))
+            .child(self.render_account(cx))
+            .into_any_element()
+    }
+
+    // The main area.
+
+    fn render_tab_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let editor = self.editor.read(cx);
+        let doc = editor.doc.as_ref();
+        let mut bar = Self::drag_strip(52.)
+            .w_full()
+            .px(px(12.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .bg(ui::surface())
+            .border_b_1()
+            .border_color(ui::border());
+        let Some(doc) = doc else {
+            return bar.into_any_element();
+        };
+        let (glyph, tone) = ui::file_icon(&doc.path);
+        bar = bar
+            .child(
+                div()
+                    .id("tab")
+                    .h(px(30.))
+                    .pl(px(9.))
+                    .pr(px(6.))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .rounded(px(6.))
+                    .bg(ui::hover())
+                    .text_size(px(12.))
+                    .text_color(ui::text())
+                    .child(ui::icon(glyph, 14., tone))
+                    .child(file_name(&doc.path).to_owned())
+                    .child(
+                        div()
+                            .id("tab-close")
+                            .size(px(18.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(5.))
+                            .cursor_pointer()
+                            .hover(|style| style.bg(ui::tint(0xffffff, 0.08)))
+                            .child(if doc.status.dirty {
+                                div()
+                                    .size(px(6.))
+                                    .rounded_full()
+                                    .bg(ui::warning())
+                                    .into_any_element()
+                            } else {
+                                ui::icon("x", 12., ui::faint()).into_any_element()
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.close_file_action(&CloseFile, window, cx)
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .text_size(px(12.))
+                    .text_color(ui::dim())
+                    .child(doc.path.trim_end_matches(file_name(&doc.path)).to_owned()),
+            );
+
+        let in_file: Vec<Person> = self
+            .others()
+            .into_iter()
+            .filter(|person| person.path.as_deref() == Some(doc.path.as_str()))
+            .collect();
+        if !in_file.is_empty() {
+            bar = bar.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .children(in_file.iter().map(|person| {
+                        let colour = COLOURS[person.colour as usize % COLOURS.len()];
+                        div()
+                            .p(px(2.))
+                            .rounded(px(7.))
+                            .border_1()
+                            .border_color(rgb(colour))
+                            .child(self.head(person.uuid.as_ref(), colour, 18.))
+                    })),
+            );
+        }
+        if editor.editable() {
+            let label = if self.saving { "Saving…" } else { "Save" };
+            let button = if doc.status.dirty {
+                ui::primary("save", label)
+            } else {
+                ui::secondary_button("save", label)
+            };
+            bar = bar.child(
+                button
+                    .h(px(30.))
+                    .on_click(cx.listener(|this, _, window, cx| this.save(&Save, window, cx))),
+            );
+        }
+        bar.into_any_element()
+    }
+
+    fn render_empty(&self, cx: &mut Context<Self>) -> AnyElement {
+        let centre = div()
+            .flex_1()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .bg(ui::canvas());
+        if self.server.is_none() {
+            let mut card = div()
+                .w(px(420.))
+                .flex()
+                .flex_col()
+                .rounded(px(12.))
+                .bg(ui::surface())
+                .border_1()
+                .border_color(ui::border())
+                .overflow_hidden();
+            if let Some(error) = &self.servers_error {
+                card = card.child(
+                    div()
+                        .p(px(16.))
+                        .text_size(px(13.))
+                        .text_color(ui::danger())
+                        .child(error.clone()),
+                );
+            } else if self.servers.is_empty() {
+                card = card.child(
+                    div()
+                        .p(px(16.))
+                        .text_size(px(13.))
+                        .text_color(ui::faint())
+                        .child(if self.servers_loading {
+                            "Loading your servers…"
+                        } else {
+                            "No servers on this account yet."
+                        }),
+                );
+            }
+            for (i, server) in self.servers.iter().enumerate() {
+                let picked = server.clone();
+                card =
+                    card.child(
+                        div()
+                            .id(SharedString::from(format!("pick-{}", server.identifier)))
+                            .h(px(52.))
+                            .px(px(16.))
+                            .flex()
+                            .items_center()
+                            .gap(px(12.))
+                            .cursor_pointer()
+                            .when(i > 0, |row| row.border_t_1().border_color(ui::border()))
+                            .hover(|style| style.bg(ui::raised()))
+                            .child(
+                                div()
+                                    .size(px(30.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(px(8.))
+                                    .bg(ui::raised())
+                                    .border_1()
+                                    .border_color(ui::border())
+                                    .child(ui::icon("server", 15., ui::muted())),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .text_size(px(14.))
+                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                            .text_color(ui::text())
+                                            .child(server.name.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(12.))
+                                            .text_color(ui::faint())
+                                            .child(server.identifier.clone()),
+                                    ),
+                            )
+                            .child(ui::icon("chevron-right", 16., ui::dim()))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.enter_server(picked.clone(), cx)
+                            })),
+                    );
+            }
+            return centre
+                .child(
+                    div()
+                        .w(px(420.))
+                        .mb(px(12.))
+                        .text_size(px(16.))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(ui::text())
+                        .child("Choose a server"),
+                )
+                .child(card)
+                .into_any_element();
+        }
+        // Offer up to three of the usual config files, if the server has them.
+        let common = [
+            "server.properties",
+            "bukkit.yml",
+            "spigot.yml",
+            "paper-global.yml",
+            "velocity.toml",
+            "config.yml",
+        ];
+        let present: Vec<String> = self
+            .dirs
+            .get("/")
+            .map(|root| {
+                common
+                    .iter()
+                    .filter(|name| {
+                        root.entries
+                            .iter()
+                            .any(|entry| entry.is_file && entry.name == **name)
+                    })
+                    .take(3)
+                    .map(|name| (*name).to_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        centre
+            .child(
+                div()
+                    .text_size(px(14.))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(ui::secondary())
+                    .child("Open a file to start editing"),
+            )
+            .child(
+                div()
+                    .mt(px(4.))
+                    .text_size(px(12.))
+                    .text_color(ui::dim())
+                    .child("Anyone with it open in the panel edits it with you."),
+            )
+            .child(
+                div()
+                    .mt(px(20.))
+                    .flex()
+                    .gap(px(8.))
+                    .children(present.into_iter().map(|name| {
+                        let (glyph, tone) = ui::file_icon(&name);
+                        let path = format!("/{name}");
+                        div()
+                            .id(SharedString::from(format!("quick-{name}")))
+                            .h(px(32.))
+                            .px(px(12.))
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .rounded(px(8.))
+                            .bg(ui::surface())
+                            .border_1()
+                            .border_color(ui::border())
+                            .text_size(px(12.))
+                            .text_color(ui::secondary())
+                            .cursor_pointer()
+                            .hover(|style| style.bg(ui::raised()).text_color(ui::text()))
+                            .child(ui::icon(glyph, 14., tone))
+                            .child(name)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_file(path.clone(), window, cx)
+                            }))
+                    })),
+            )
+            .into_any_element()
+    }
+
+    fn banner(
+        icon: &'static str,
+        tone: gpui::Hsla,
+        title: &'static str,
+        text: &'static str,
+    ) -> gpui::Div {
+        div()
+            .flex_none()
+            .h(px(44.))
+            .px(px(14.))
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .bg(ui::surface())
+            .border_b_1()
+            .border_color(ui::border())
+            .text_size(px(12.))
+            .child(ui::icon(icon, 15., tone))
+            .child(
+                div()
+                    .text_color(ui::text())
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .child(title),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .text_color(ui::faint())
+                    .child(text),
+            )
+    }
+
+    fn render_body(&self, cx: &mut Context<Self>) -> AnyElement {
+        let editor = self.editor.read(cx);
+        let Some(doc) = editor.doc.as_ref() else {
+            return self.render_empty(cx);
+        };
+        if let Some(error) = &doc.error {
+            return div()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(10.))
+                .bg(ui::canvas())
+                .child(ui::icon("circle-alert", 20., ui::faint()))
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .text_color(ui::muted())
+                        .child(error.clone()),
+                )
+                .into_any_element();
+        }
+        if !doc.live {
+            return div()
+                .flex_1()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(rgb(0x1e1e1e))
+                .text_size(px(12.))
+                .text_color(ui::dim())
+                .child("Opening…")
+                .into_any_element();
+        }
+        let conflict = doc
+            .status
+            .outside
+            .as_ref()
+            .is_some_and(|outside| outside.conflict);
+        let ask_ai = self.ai_choice.is_none() && editor.editable();
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .when(conflict, |body| {
+                body.child(
+                    Self::banner("circle-alert", ui::warning(), "Changed on the server", "Someone saved this file outside the editor while you had changes.")
+                        .child(ui::ghost("keep-ours", "Keep mine").h(px(28.)).on_click(cx.listener(|this, _, _, cx| this.resolve(false, cx))))
+                        .child(ui::secondary_button("use-disk", "Use the server's").h(px(28.)).on_click(cx.listener(|this, _, _, cx| this.resolve(true, cx)))),
+                )
+            })
+            .when(ask_ai && !conflict, |body| {
+                body.child(
+                    Self::banner(
+                        "sparkles",
+                        ui::mint_bright(),
+                        "AI suggestions",
+                        "The code around your cursor goes to the AI through the panel. Tab accepts a suggestion.",
+                    )
+                    .child(ui::ghost("ai-off", "Not now").h(px(28.)).on_click(cx.listener(|this, _, _, cx| this.choose_ai(false, cx))))
+                    .child(ui::primary("ai-on", "Turn on").h(px(28.)).on_click(cx.listener(|this, _, _, cx| this.choose_ai(true, cx)))),
+                )
+            })
+            .child(div().flex_1().min_h_0().child(self.editor.clone()))
+            .into_any_element()
+    }
+
+    fn render_status(&self, cx: &mut Context<Self>) -> AnyElement {
+        let editor = self.editor.read(cx);
+        let item = |text: String| div().text_color(ui::faint()).child(text);
+        let mut bar = div()
+            .h(px(26.))
+            .flex_none()
+            .px(px(12.))
+            .flex()
+            .items_center()
+            .gap(px(16.))
+            .bg(ui::surface())
+            .border_t_1()
+            .border_color(ui::border())
+            .text_size(px(12.));
+        if self.server.is_some() {
+            let (dot, label) = match &self.conn {
+                Conn::Connecting => (ui::warning(), "Connecting".to_owned()),
+                Conn::Live => (ui::mint(), "Live".to_owned()),
+                Conn::Offline => (ui::warning(), "Reconnecting".to_owned()),
+                Conn::Denied => (ui::danger(), "No access to files".to_owned()),
+            };
+            bar = bar.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .text_color(ui::faint())
+                    .child(div().size(px(6.)).rounded_full().bg(dot))
+                    .child(label),
+            );
+        }
+        if let Some(doc) = editor.doc.as_ref().filter(|doc| doc.live) {
+            let saved = if doc.status.missing {
+                Some(("Deleted on the server".to_owned(), ui::danger()))
+            } else if doc.status.dirty {
+                Some(("Unsaved changes".to_owned(), ui::warning()))
+            } else {
+                doc.status.saved.as_ref().map(|saved| {
+                    (
+                        format!("Saved by {} {}", saved.name, ago(saved.at)),
+                        ui::faint(),
+                    )
+                })
+            };
+            if let Some((text, tone)) = saved {
+                bar = bar.child(div().text_color(tone).child(text));
+            }
+            if !doc.can_edit {
+                bar = bar.child(item("Read only".into()));
+            }
+            if let Some(notice) = &self.notice {
+                bar = bar.child(div().text_color(ui::danger()).child(notice.clone()));
+            }
+            let (line, column) = editor.position();
+            let chosen = editor.selected_chars();
+            bar = bar
+                .child(div().flex_1())
+                .child(item(if chosen > 0 {
+                    format!("Ln {line}, Col {column} ({chosen} selected)")
+                } else {
+                    format!("Ln {line}, Col {column}")
+                }))
+                .child(item(if editor.uses_tabs() {
+                    "Tabs".into()
+                } else {
+                    "Spaces: 4".into()
+                }))
+                .child(item(if doc.eol == "crlf" {
+                    "CRLF".into()
+                } else {
+                    "LF".into()
+                }))
+                .child(item(editor.language().into()));
+            if editor.editable() {
+                let on = self.ai_choice == Some(true);
+                let label = match (on, editor.ai_note, editor.ai_left) {
+                    (false, _, _) => "AI off".to_owned(),
+                    (true, Some("limit"), _) => "AI limit reached".to_owned(),
+                    (true, Some(_), _) => "AI paused".to_owned(),
+                    (true, None, Some(left)) => format!("AI on, {left} left"),
+                    (true, None, None) => "AI on".to_owned(),
+                };
+                bar = bar.child(
+                    div()
+                        .id("ai-switch")
+                        .h(px(20.))
+                        .px(px(6.))
+                        .flex()
+                        .items_center()
+                        .gap(px(5.))
+                        .rounded(px(4.))
+                        .cursor_pointer()
+                        .text_color(if on { ui::secondary() } else { ui::faint() })
+                        .hover(|style| style.bg(ui::hover()).text_color(ui::text()))
+                        .child(ui::icon(
+                            "sparkles",
+                            13.,
+                            if on { ui::mint() } else { ui::faint() },
+                        ))
+                        .child(label)
+                        .on_click(cx.listener(move |this, _, _, cx| this.choose_ai(!on, cx))),
+                );
+            }
+        }
+        bar.into_any_element()
+    }
+}
+
+fn section_label(text: &'static str) -> gpui::Div {
+    div()
+        .px(px(16.))
+        .h(px(24.))
+        .flex()
+        .items_center()
+        .text_size(px(11.))
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .text_color(ui::label())
+        .child(text)
+}
+
+/// Tooltip view.
+struct Tip(&'static str);
+
+impl Render for Tip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(8.))
+            .py(px(4.))
+            .rounded(px(6.))
+            .bg(ui::popover())
+            .border_1()
+            .border_color(ui::border())
+            .text_size(px(12.))
+            .text_color(ui::text())
+            .font_family("Geist")
+            .child(self.0)
+    }
+}
+
+impl Render for Companion {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let root = div()
+            .key_context("Companion")
+            .track_focus(&self.focus)
+            .on_action(cx.listener(Self::save))
+            .on_action(cx.listener(Self::sign_out))
+            .on_action(cx.listener(Self::close_file_action))
+            .size_full()
+            .bg(ui::canvas())
+            .font_family("Geist")
+            .text_color(ui::text());
+        if let Some(form) = &self.sign_in {
+            return root.child(self.render_sign_in(form, cx)).into_any_element();
+        }
+        root.flex()
+            .child(self.render_sidebar(cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .child(self.render_tab_bar(cx))
+                    .child(self.render_body(cx))
+                    .child(self.render_status(cx)),
+            )
+            .into_any_element()
+    }
+}
+
+#[cfg(feature = "demo")]
+impl Companion {
+    pub fn demo_seed(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        use crate::editor::Peer;
+        let screen = crate::demo::screen();
+        let server = |name: &str, id: &str| ServerInfo {
+            identifier: id.into(),
+            name: name.into(),
+        };
+        self.servers = vec![
+            server("PixelSMP", "1a2b3c4d"),
+            server("NovaNetwork", "9f8e7d6c"),
+            server("SkyblockLab", "5e6f7a8b"),
+        ];
+        self.api = Some(Api::new("http://127.0.0.1:9", "demo"));
+        if screen == "servers" {
+            return;
+        }
+        self.server = Some(self.servers[0].clone());
+        self.conn = Conn::Live;
+        let entry = |name: &str, is_file: bool| FileEntry {
+            name: name.into(),
+            is_file,
+            size: 1200,
+        };
+        let dir = |entries: Vec<FileEntry>| DirState {
+            entries,
+            ..DirState::default()
+        };
+        let root = dir(vec![
+            entry("cache", false),
+            entry("logs", false),
+            entry("plugins", false),
+            entry("world", false),
+            entry("banned-players.json", true),
+            entry("bukkit.yml", true),
+            entry("eula.txt", true),
+            entry("paper.jar", true),
+            entry("server.properties", true),
+            entry("spigot.yml", true),
+        ]);
+        let plugins = dir(vec![
+            entry("Skript", false),
+            entry("LuckPerms", false),
+            entry("EssentialsX.jar", true),
+            entry("Skript.jar", true),
+        ]);
+        let skript = dir(vec![entry("scripts", false), entry("config.sk", true)]);
+        let scripts = dir(vec![
+            entry("economy.sk", true),
+            entry("kits.sk", true),
+            entry("welcome.sk", true),
+        ]);
+        self.dirs.insert("/".into(), root);
+        self.dirs.insert("/plugins".into(), plugins);
+        self.dirs.insert("/plugins/Skript".into(), skript);
+        self.dirs.insert("/plugins/Skript/scripts".into(), scripts);
+        for dir in [
+            "/",
+            "/plugins",
+            "/plugins/Skript",
+            "/plugins/Skript/scripts",
+        ] {
+            self.expanded.insert(dir.into());
+        }
+        let path = "/plugins/Skript/scripts/kits.sk";
+        let person = |conn: &str, name: &str, colour: u8, at: Option<&str>| Person {
+            conn: conn.into(),
+            who: conn.into(),
+            name: name.into(),
+            uuid: None,
+            colour,
+            path: at.map(str::to_owned),
+        };
+        self.you = Some(person("1", "Kestrel_Dev", 0, Some(path)));
+        self.people = vec![
+            self.you.clone().unwrap(),
+            person("2", "MossyPickaxe", 1, Some(path)),
+            person("3", "Lumi_Fox", 3, Some("/server.properties")),
+        ];
+        self.ai_choice = if screen == "ask" { None } else { Some(true) };
+        if screen == "empty" {
+            return;
+        }
+        let doc = LiveDoc::demo(1, path, crate::demo::SCRIPT);
+        let text = crate::demo::SCRIPT;
+        let cursor = match screen.as_str() {
+            "suggest" => text.find("give player 16 bread").unwrap() + "giv".len(),
+            "ghost" => {
+                text.find("give player 1 iron pickaxe").unwrap()
+                    + "give player 1 iron pickaxe".len()
+            }
+            _ => text.find("send \"{@prefix} &aEnjoy").unwrap() + 8,
+        };
+        let peer_at = text.find("loop all players").unwrap() + 9;
+        let people = self.people.clone();
+        let ai = Ai {
+            api: self.api.clone().unwrap(),
+            server: "1a2b3c4d".into(),
+            enabled: true,
+        };
+        self.editor.update(cx, |editor, cx| {
+            editor.open(doc, Socket::detached(), cx);
+            editor.set_people(people, cx);
+            editor.set_ai(Some(ai), cx);
+            editor.demo(
+                cursor,
+                vec![Peer {
+                    name: "MossyPickaxe".into(),
+                    colour: COLOURS[1],
+                    head: peer_at,
+                    anchor: peer_at - 9,
+                }],
+                &screen,
+                cx,
+            );
+        });
+        if screen == "dirty" || screen == "ghost" {
+            self.editor.update(cx, |editor, _| {
+                if let Some(doc) = editor.doc.as_mut() {
+                    doc.status.dirty = true;
+                }
+            });
+        } else {
+            self.editor.update(cx, |editor, _| {
+                if let Some(doc) = editor.doc.as_mut() {
+                    doc.status.saved = Some(crate::live::Saved {
+                        name: "MossyPickaxe".into(),
+                        at: now_ms() - 120_000,
+                    });
+                }
+            });
+        }
+    }
+}

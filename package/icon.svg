@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#17201e"/>
+      <stop offset="1" stop-color="#0b0f0e"/>
+    </linearGradient>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="184" fill="url(#bg)"/>
+  <rect x="100.5" y="100.5" width="823" height="823" rx="184" fill="none" stroke="#2a3532" stroke-width="3"/>
+  <!-- code lines -->
+  <rect x="230" y="300" width="300" height="44" rx="22" fill="#3a4744"/>
+  <rect x="290" y="400" width="420" height="44" rx="22" fill="#3a4744"/>
+  <rect x="290" y="500" width="250" height="44" rx="22" fill="#3a4744"/>
+  <rect x="230" y="600" width="360" height="44" rx="22" fill="#3a4744"/>
+  <rect x="290" y="700" width="200" height="44" rx="22" fill="#3a4744"/>
+  <!-- blue collaborator caret -->
+  <rect x="560" y="480" width="18" height="84" rx="4" fill="#6cb8ff"/>
+  <rect x="560" y="440" width="110" height="44" rx="10" fill="#6cb8ff"/>
+  <!-- mint caret -->
+  <rect x="610" y="580" width="18" height="84" rx="4" fill="#7cffd4"/>
+  <rect x="610" y="664" width="150" height="44" rx="10" fill="#7cffd4"/>
+</svg>

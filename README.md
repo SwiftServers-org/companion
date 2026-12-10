@@ -1,0 +1,130 @@
+# SwiftServers Companion
+
+A desktop editor for your [SwiftServers](https://swiftservers.org) server files. Open a file
+here while a friend has it open in the panel and you're both editing the same copy: you see
+each other's cursors and changes as they happen, and saving goes through the panel like normal.
+
+It's built with [GPUI](https://www.gpui.rs), the UI framework behind the Zed editor, and runs on
+macOS and Windows.
+
+## What it does
+
+- Sign in through your browser. No passwords or API keys to copy around.
+- Browse your servers and their files in a tree, the same way the panel's file manager does.
+- Edit with highlighting for Skript, YAML, JSON, properties, TOML, Java and plenty more. The
+  editor follows VS Code's keyboard shortcuts.
+- Live editing with anyone who has the same file open in the panel, with their names on their
+  cursors.
+- Autocomplete from the words in the file (and Skript's keywords in `.sk` files).
+- Optional AI suggestions, which use the same feature as the panel's file editor. They're off until
+  you turn them on, because they send the code around your cursor to the AI.
+
+## Download
+
+Grab the latest build from [Releases](https://github.com/SwiftServers-org/companion/releases):
+`SwiftServers-Companion.dmg` for macOS (Apple Silicon and Intel) or
+`SwiftServers-Companion.exe` for Windows.
+
+The builds aren't signed with a paid certificate yet, so the first launch needs one extra click:
+
+- **macOS:** right-click the app and choose Open, or allow it in System Settings, Privacy &
+  Security.
+- **Windows:** on the SmartScreen warning, click More info, then Run anyway.
+
+## Signing in
+
+Click **Sign in with your browser**. The app opens the panel and shows a short code; check the
+panel shows the same code and click Allow. The app then gets an API key named
+"SwiftServers Companion" on your account. To sign the app out from elsewhere, delete that key in
+the panel under Account, API keys.
+
+Settings are stored in `~/Library/Application Support/SwiftServers Companion` on macOS and
+`%APPDATA%\SwiftServers Companion` on Windows.
+
+If sign-in fails with a connection error, run the app with `--check-connection`. It writes the
+exact error to `companion-check.txt` in the current folder.
+
+## Keyboard shortcuts
+
+On Windows, use Ctrl where this says Cmd.
+
+| Shortcut | |
+|---|---|
+| Cmd+S | Save |
+| Cmd+F, Cmd+G, Shift+Cmd+G | Find, next, previous |
+| Cmd+/ | Toggle comment |
+| Option+Up / Option+Down | Move line |
+| Shift+Option+Up / Down | Copy line |
+| Shift+Cmd+K | Delete line |
+| Cmd+L | Select line |
+| Tab / Shift+Tab | Indent / outdent |
+| Ctrl+Space | Show suggestions |
+| Option+\ | Ask the AI for a suggestion |
+
+## Building
+
+You need a recent stable Rust.
+
+On a Mac or a Windows PC, `cargo run --release` is all it takes. On Windows the build compiles
+GPUI's shaders with `fxc.exe` from the Windows SDK, which comes with the Visual Studio build tools.
+
+### Cross-compiling from Linux
+
+We build the releases on Linux, in Docker, with the scripts in `scripts/`:
+
+```sh
+# macOS: needs a MacOSX.sdk folder copied from Xcode
+export MACOS_SDK=/path/to/MacOSX.sdk
+scripts/build-macos.sh aarch64-apple-darwin
+scripts/build-macos.sh x86_64-apple-darwin
+scripts/package-macos.sh          # universal .app, .dmg and .zip in dist/
+
+# Windows
+scripts/build-windows.sh          # dist/SwiftServers-Companion.exe
+```
+
+The first run of each script builds its Docker image (in `docker/`), which takes a few minutes.
+After that a build takes about a minute.
+
+A few things made cross-compiling work:
+
+- **macOS:** GPUI normally compiles its Metal shaders with Xcode at build time. We enable its
+  `runtime_shaders` feature instead, and carry a small patch to `gpui_platform_apple`'s build
+  script so it looks at the target OS, not the host. Details in `vendor/README.md`.
+- **Windows:** GPUI's DirectX shaders are compiled with `fxc.exe`, which only runs on Windows.
+  The compiled shaders are checked in under `package/windows-shaders/` and passed in through
+  `GPUI_SHADERS_DIR`. If a GPUI update changes them, `tools/d3dcompile` rebuilds them: build it
+  for Windows, put it next to `D3DCompiler_43.dll` (from Microsoft's `Microsoft.DXSDK.D3DX`
+  NuGet package) and GPUI's `shaders.hlsl`, and run it under Wine:
+  `wine d3dcompile.exe shaders.hlsl <output folder>`.
+- The `.dmg` is a real HFS+ disk image, made with `mkfs.hfsplus` and
+  [libdmg-hfsplus](https://github.com/mozilla/libdmg-hfsplus). The app inside is signed ad hoc
+  with [rcodesign](https://github.com/indygreg/apple-platform-rs).
+
+### Working on the UI
+
+`cargo run --features demo` with `SWIFT_DEMO=main` fills the window with sample servers, files and
+a couple of fake collaborators, so you can work on the interface without a panel. Other screens:
+`servers`, `empty`, `suggest`, `ghost`, `find`, `ask` and `dirty`.
+
+## Code
+
+| | |
+|---|---|
+| `src/companion.rs` | The window: sign-in, sidebar, file tree, tab bar, status bar |
+| `src/editor.rs` | The editor: drawing, input, selections, find, autocomplete, AI suggestions |
+| `src/live.rs` | The live editing connection and the shared document (yrs) |
+| `src/api.rs` | Requests to the panel |
+| `src/highlight.rs` | Syntax highlighting (syntect, plus `skript.rs` for Skript) |
+| `src/suggest.rs` | Autocomplete matching |
+| `src/ui.rs` | Colours, icons and buttons |
+
+## Credits
+
+- [GPUI](https://github.com/zed-industries/gpui) (Apache-2.0), with a patched copy of
+  `gpui_platform_apple` in `vendor/`
+- [yrs](https://github.com/y-crdt/y-crdt) for the shared documents
+- [syntect](https://github.com/trishume/syntect) and [two-face](https://github.com/CosmicHorrorDev/two-face)
+  for highlighting
+- [Geist and Geist Mono](https://vercel.com/font) by Vercel (SIL Open Font License, `assets/fonts/LICENSE.txt`)
+- [Lucide](https://lucide.dev) icons (ISC, `assets/icons/LICENSE`)
