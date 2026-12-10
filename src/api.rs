@@ -46,15 +46,20 @@ fn tls_config() -> TlsConfig {
     }
 }
 
+/// An HTTP client with our TLS setup. `timeout` covers the whole request, body included.
+pub fn http_client(timeout: Duration) -> Agent {
+    Agent::config_builder()
+        .tls_config(tls_config())
+        .http_status_as_error(false)
+        .timeout_global(Some(timeout))
+        .user_agent(USER_AGENT)
+        .build()
+        .into()
+}
+
 impl Api {
     pub fn new(base: &str, key: &str) -> Api {
-        let agent: Agent = Agent::config_builder()
-            .tls_config(tls_config())
-            .http_status_as_error(false)
-            .timeout_global(Some(Duration::from_secs(30)))
-            .user_agent(USER_AGENT)
-            .build()
-            .into();
+        let agent = http_client(Duration::from_secs(30));
         Api {
             base: base.trim().trim_end_matches('/').to_string(),
             key: key.trim().to_string(),

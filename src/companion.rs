@@ -16,8 +16,29 @@ use crate::config::{self, Config};
 use crate::editor::{Ai, Editor};
 use crate::live::{self, COLOURS, DocStatus, Incoming, LiveDoc, Person, Socket, normalize_path};
 use crate::ui;
+use crate::update;
 
-actions!(companion, [Save, SignOut, CloseFile]);
+actions!(companion, [Save, SignOut, CloseFile, CheckForUpdates]);
+
+/// How often to look for a new release while the app stays open.
+const UPDATE_EVERY: std::time::Duration = std::time::Duration::from_secs(4 * 60 * 60);
+
+enum UpdateState {
+    Idle,
+    /// `manual`: the user asked, so say something even if there's nothing new.
+    Checking {
+        manual: bool,
+    },
+    Downloading(String),
+    Ready(update::Staged),
+    /// A newer version exists but this copy can't replace itself.
+    Manual {
+        version: String,
+        page: String,
+    },
+    UpToDate,
+    CheckFailed,
+}
 
 enum Conn {
     Connecting,
@@ -66,6 +87,8 @@ pub struct Companion {
     notice: Option<String>,
     /// `None` until the user has answered the AI prompt.
     ai_choice: Option<bool>,
+    update: UpdateState,
+    _updates: Option<Task<()>>,
 }
 
 impl Focusable for Companion {
@@ -122,7 +145,10 @@ impl Companion {
             saving: false,
             notice: None,
             ai_choice: saved.as_ref().and_then(|saved| saved.ai_suggestions),
+            update: UpdateState::Idle,
+            _updates: None,
         };
+        this.start_updates(cx);
         #[cfg(feature = "demo")]
         if crate::demo::wanted() {
             this.demo_seed(window, cx);
@@ -264,6 +290,213 @@ impl Companion {
             form.attempt += 1;
         }
         cx.notify();
+    }
+
+    // Updates
+
+    fn start_updates(&mut self, cx: &mut Context<Self>) {
+        // A downloaded update goes in when the app quits, unless the user restarted for it.
+        cx.on_app_quit(|this, _| {
+            if let UpdateState::Ready(staged) = &this.update {
+                let _ = update::install(staged);
+            }
+            async {}
+        })
+        .detach();
+        self._updates = Some(cx.spawn(async move |this, cx| {
+            cx.background_spawn(async { update::clean_up() }).await;
+            loop {
+                if this
+                    .update(cx, |this, cx| this.check_for_updates(false, cx))
+                    .is_err()
+                {
+                    return;
+                }
+                cx.background_executor().timer(UPDATE_EVERY).await;
+            }
+        }));
+    }
+
+    fn check_for_updates(&mut self, manual: bool, cx: &mut Context<Self>) {
+        if matches!(
+            self.update,
+            UpdateState::Checking { .. } | UpdateState::Downloading(_) | UpdateState::Ready(_)
+        ) {
+            return;
+        }
+        self.update = UpdateState::Checking { manual };
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let found = cx.background_spawn(async { update::check() }).await;
+            let release = match found {
+                Ok(Some(release)) => release,
+                Ok(None) | Err(_) => {
+                    let _ = this.update(cx, |this, cx| {
+                        this.update = match (manual, found.is_ok()) {
+                            (false, _) => UpdateState::Idle,
+                            (true, true) => UpdateState::UpToDate,
+                            (true, false) => UpdateState::CheckFailed,
+                        };
+                        cx.notify();
+                    });
+                    if manual {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_secs(6))
+                            .await;
+                        let _ = this.update(cx, |this, cx| {
+                            if matches!(
+                                this.update,
+                                UpdateState::UpToDate | UpdateState::CheckFailed
+                            ) {
+                                this.update = UpdateState::Idle;
+                                cx.notify();
+                            }
+                        });
+                    }
+                    return;
+                }
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.update = UpdateState::Downloading(release.version.clone());
+                cx.notify();
+            });
+            let wanted = release.clone();
+            let staged = cx
+                .background_spawn(async move { update::download(&wanted) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.update = match staged {
+                    Ok(staged) => UpdateState::Ready(staged),
+                    Err(_) => UpdateState::Manual {
+                        version: release.version,
+                        page: release.page,
+                    },
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn check_for_updates_action(
+        &mut self,
+        _: &CheckForUpdates,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.check_for_updates(true, cx);
+    }
+
+    fn restart_to_update(&mut self, cx: &mut Context<Self>) {
+        let UpdateState::Ready(staged) = std::mem::replace(&mut self.update, UpdateState::Idle)
+        else {
+            return;
+        };
+        match update::install(&staged) {
+            Ok(()) => {
+                update::relaunch(&staged);
+                cx.quit();
+            }
+            Err(_) => {
+                self.update = UpdateState::Manual {
+                    version: staged.version,
+                    page: update::RELEASES_PAGE.into(),
+                };
+                cx.notify();
+            }
+        }
+    }
+
+    fn render_update(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (title, text, actions): (String, String, Vec<AnyElement>) = match &self.update {
+            UpdateState::Idle | UpdateState::Checking { manual: false } => return None,
+            UpdateState::Downloading(version) => (
+                "Downloading update".into(),
+                format!("Getting version {version} ready."),
+                vec![],
+            ),
+            UpdateState::Checking { manual: true } => {
+                ("Checking for updates…".into(), String::new(), vec![])
+            }
+            UpdateState::UpToDate => (
+                "You're up to date".into(),
+                format!("Version {} is the latest.", update::current_version()),
+                vec![],
+            ),
+            UpdateState::CheckFailed => (
+                "Couldn't check for updates".into(),
+                "Try again in a bit.".into(),
+                vec![],
+            ),
+            UpdateState::Ready(staged) => (
+                "Update ready".into(),
+                format!(
+                    "Version {} installs when you restart or quit.",
+                    staged.version
+                ),
+                vec![
+                    ui::primary("restart-update", "Restart now")
+                        .h(px(28.))
+                        .on_click(cx.listener(|this, _, _, cx| this.restart_to_update(cx)))
+                        .into_any_element(),
+                    ui::ghost("whats-new", "What's new")
+                        .h(px(28.))
+                        .on_click(cx.listener(|_, _, _, cx| cx.open_url(update::RELEASES_PAGE)))
+                        .into_any_element(),
+                ],
+            ),
+            UpdateState::Manual { version, page } => {
+                let page = page.clone();
+                (
+                    format!("Version {version} is out"),
+                    "This copy can't update itself. Download the new one to replace it.".into(),
+                    vec![
+                        ui::secondary_button("download-update", "Download")
+                            .h(px(28.))
+                            .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&page)))
+                            .into_any_element(),
+                    ],
+                )
+            }
+        };
+        Some(
+            div()
+                .flex_none()
+                .mx(px(10.))
+                .mb(px(10.))
+                .p(px(12.))
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .rounded(px(10.))
+                .bg(ui::raised())
+                .border_1()
+                .border_color(ui::border())
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .text_size(px(13.))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(ui::text())
+                        .child(ui::icon("arrow-down", 14., ui::mint()))
+                        .child(title),
+                )
+                .when(!text.is_empty(), |card| {
+                    card.child(
+                        div()
+                            .text_size(px(12.))
+                            .line_height(px(17.))
+                            .text_color(ui::faint())
+                            .child(text),
+                    )
+                })
+                .when(!actions.is_empty(), |card| {
+                    card.child(div().mt(px(8.)).flex().gap(px(6.)).children(actions))
+                })
+                .into_any_element(),
+        )
     }
 
     fn sign_out(&mut self, _: &SignOut, window: &mut Window, cx: &mut Context<Self>) {
@@ -1207,9 +1440,16 @@ impl Companion {
                     )
                     .child(
                         div()
+                            .id("version")
                             .text_size(px(11.))
                             .text_color(ui::faint())
-                            .child("SwiftServers account"),
+                            .cursor_pointer()
+                            .hover(|style| style.text_color(ui::muted()))
+                            .tooltip(|_, cx| cx.new(|_| Tip("Check for updates")).into())
+                            .child(format!("Version {}", update::current_version()))
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.check_for_updates(true, cx)),
+                            ),
                     ),
             )
             .child(
@@ -1269,6 +1509,7 @@ impl Companion {
                 sidebar.child(div().flex_1())
             })
             .children(self.render_people(cx))
+            .children(self.render_update(cx))
             .child(self.render_account(cx))
             .into_any_element()
     }
@@ -1809,6 +2050,7 @@ impl Render for Companion {
             .on_action(cx.listener(Self::save))
             .on_action(cx.listener(Self::sign_out))
             .on_action(cx.listener(Self::close_file_action))
+            .on_action(cx.listener(Self::check_for_updates_action))
             .size_full()
             .bg(ui::canvas())
             .font_family("Geist")

@@ -25,6 +25,10 @@ Grab the latest build from [Releases](https://github.com/SwiftServers-org/compan
 `SwiftServers-Companion.dmg` for macOS (Apple Silicon and Intel) or
 `SwiftServers-Companion.exe` for Windows.
 
+After that the app keeps itself up to date: it checks for a new version each time it starts,
+downloads it in the background, and installs it when you restart or quit. Nothing restarts
+without you clicking.
+
 The builds aren't signed with a paid certificate yet, so the first launch needs one extra click:
 
 - **macOS:** right-click the app and choose Open, or allow it in System Settings, Privacy &

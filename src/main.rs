@@ -13,6 +13,7 @@ mod live;
 mod skript;
 mod suggest;
 mod ui;
+mod update;
 
 use gpui::{
     App, Bounds, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowBounds, WindowOptions, actions,
@@ -87,6 +88,8 @@ fn main() {
                         MenuItem::action("Hide SwiftServers Companion", Hide),
                         MenuItem::action("Hide Others", HideOthers),
                         MenuItem::action("Show All", ShowAll),
+                        MenuItem::separator(),
+                        MenuItem::action("Check for Updates…", companion::CheckForUpdates),
                         MenuItem::separator(),
                         MenuItem::action("Sign Out", companion::SignOut),
                         MenuItem::separator(),

@@ -1,6 +1,6 @@
 [package]
 name = "swift-companion"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 publish = false
 license = "MIT"
@@ -14,6 +14,7 @@ gpui = "0.3"
 gpui_platform = { version = "0.3", default-features = false, features = ["runtime_shaders", "font-kit"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
 tungstenite = { version = "0.30", features = ["native-tls"] }
 regex = "1"
 syntect = { version = "5", default-features = false, features = ["default-fancy"] }

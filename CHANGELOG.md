@@ -2,6 +2,15 @@
 
 `scripts/release.sh` uses the section for the version being released as the release notes.
 
+## 0.2.0
+
+- Automatic updates. The app checks for a new version when it starts and every few hours,
+  downloads it in the background and installs it when you click Restart or quit the app. To
+  check right away, use Check for Updates in the menu or click the version under your name.
+- The version number is shown under your name in the sidebar.
+
+This is the last version you need to download by hand; later ones arrive on their own.
+
 ## 0.1.0
 
 First release.
