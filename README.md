@@ -133,3 +133,8 @@ a couple of fake collaborators, so you can work on the interface without a panel
   for highlighting
 - [Geist and Geist Mono](https://vercel.com/font) by Vercel (SIL Open Font License, `assets/fonts/LICENSE.txt`)
 - [Lucide](https://lucide.dev) icons (ISC, `assets/icons/LICENSE`)
+
+## License
+
+MIT, see [LICENSE](LICENSE). The bundled third-party parts keep their own licences, listed under
+Credits.

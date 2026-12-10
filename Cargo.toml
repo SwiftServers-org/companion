@@ -3,6 +3,7 @@ name = "swift-companion"
 version = "0.1.0"
 edition = "2024"
 publish = false
+license = "MIT"
 description = "Edit your SwiftServers server files from the desktop, live with people in the panel"
 repository = "https://github.com/SwiftServers-org/companion"
 
