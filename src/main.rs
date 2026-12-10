@@ -145,9 +145,12 @@ fn main() {
             cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    // The app draws its own title bar on macOS (under the traffic lights) and on
+                    // Windows, where GPUI never gives a window the system caption. Linux keeps the
+                    // window manager's.
                     titlebar: Some(TitlebarOptions {
                         title: Some("SwiftServers Companion".into()),
-                        appears_transparent: true,
+                        appears_transparent: !cfg!(target_os = "linux"),
                         traffic_light_position: Some(point(px(18.), px(19.))),
                     }),
                     window_min_size: Some(size(px(760.), px(480.))),

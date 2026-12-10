@@ -2,6 +2,12 @@
 
 `scripts/release.sh` uses the section for the version being released as the release notes.
 
+## 0.3.1
+
+- Windows: the window has a proper title bar again. You can drag it, snap it, resize it from any
+  edge, double-click to maximize, and use the minimize, maximize and close buttons in the top
+  right.
+
 ## 0.3.0
 
 - Linux builds: an AppImage that updates itself like the macOS and Windows apps, plus a .deb, an

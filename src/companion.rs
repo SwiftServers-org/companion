@@ -903,13 +903,75 @@ impl Companion {
         } else {
             (height - 8.).max(0.)
         };
-        div()
-            .h(px(height))
-            .flex_none()
-            .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
+        let strip = div().h(px(height)).flex_none();
+        if cfg!(windows) {
+            // Windows has no system title bar here (GPUI leaves that to the app), so this strip is
+            // the caption: dragging, Aero Snap and double-click to maximize all come from Windows.
+            // Buttons inside it need `.occlude()`, or clicks on them would start a drag.
+            strip.window_control_area(gpui::WindowControlArea::Drag)
+        } else {
+            strip.on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
+        }
     }
 
-    fn render_sign_in(&self, form: &SignIn, cx: &mut Context<Self>) -> AnyElement {
+    /// Minimize, maximize/restore and close, drawn the Windows way. Only on Windows.
+    fn window_controls(window: &Window) -> Option<AnyElement> {
+        if !cfg!(windows) {
+            return None;
+        }
+        let button =
+            |id: &'static str, icon: &'static str, area: gpui::WindowControlArea, close: bool| {
+                div()
+                    .id(id)
+                    .w(px(46.))
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .occlude()
+                    .window_control_area(area)
+                    .child(ui::icon(icon, 14., ui::secondary()))
+                    .hover(move |style| {
+                        if close {
+                            style.bg(rgb(0xc42b1c))
+                        } else {
+                            style.bg(ui::tint(0xffffff, 0.06))
+                        }
+                    })
+            };
+        let maximize = if window.is_maximized() {
+            "copy"
+        } else {
+            "square"
+        };
+        Some(
+            div()
+                .flex_none()
+                .h_full()
+                .flex()
+                .child(button(
+                    "window-minimize",
+                    "minus",
+                    gpui::WindowControlArea::Min,
+                    false,
+                ))
+                .child(button(
+                    "window-maximize",
+                    maximize,
+                    gpui::WindowControlArea::Max,
+                    false,
+                ))
+                .child(button(
+                    "window-close",
+                    "x",
+                    gpui::WindowControlArea::Close,
+                    true,
+                ))
+                .into_any_element(),
+        )
+    }
+
+    fn render_sign_in(&self, form: &SignIn, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let mut column = div()
             .w(px(340.))
             .flex()
@@ -1032,7 +1094,13 @@ impl Companion {
             .flex()
             .flex_col()
             .bg(ui::canvas())
-            .child(Self::drag_strip(52.).w_full())
+            .child(
+                Self::drag_strip(52.)
+                    .w_full()
+                    .flex()
+                    .justify_end()
+                    .children(Self::window_controls(window)),
+            )
             .child(
                 div()
                     .flex_1()
@@ -1516,12 +1584,14 @@ impl Companion {
 
     // The main area.
 
-    fn render_tab_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_tab_bar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let editor = self.editor.read(cx);
         let doc = editor.doc.as_ref();
+        let controls = Self::window_controls(window);
         let mut bar = Self::drag_strip(52.)
             .w_full()
-            .px(px(12.))
+            .pl(px(12.))
+            .pr(px(if controls.is_some() { 0. } else { 12. }))
             .flex()
             .items_center()
             .gap(px(8.))
@@ -1529,13 +1599,17 @@ impl Companion {
             .border_b_1()
             .border_color(ui::border());
         let Some(doc) = doc else {
-            return bar.into_any_element();
+            return bar
+                .child(div().flex_1())
+                .children(controls)
+                .into_any_element();
         };
         let (glyph, tone) = ui::file_icon(&doc.path);
         bar = bar
             .child(
                 div()
                     .id("tab")
+                    .occlude()
                     .h(px(30.))
                     .pl(px(9.))
                     .pr(px(6.))
@@ -1616,10 +1690,12 @@ impl Companion {
             bar = bar.child(
                 button
                     .h(px(30.))
+                    .occlude()
+                    .when(controls.is_some(), |button| button.mr(px(8.)))
                     .on_click(cx.listener(|this, _, window, cx| this.save(&Save, window, cx))),
             );
         }
-        bar.into_any_element()
+        bar.children(controls).into_any_element()
     }
 
     fn render_empty(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -2043,7 +2119,7 @@ impl Render for Tip {
 }
 
 impl Render for Companion {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let root = div()
             .key_context("Companion")
             .track_focus(&self.focus)
@@ -2056,7 +2132,9 @@ impl Render for Companion {
             .font_family("Geist")
             .text_color(ui::text());
         if let Some(form) = &self.sign_in {
-            return root.child(self.render_sign_in(form, cx)).into_any_element();
+            return root
+                .child(self.render_sign_in(form, window, cx))
+                .into_any_element();
         }
         root.flex()
             .child(self.render_sidebar(cx))
@@ -2067,7 +2145,7 @@ impl Render for Companion {
                     .h_full()
                     .flex()
                     .flex_col()
-                    .child(self.render_tab_bar(cx))
+                    .child(self.render_tab_bar(window, cx))
                     .child(self.render_body(cx))
                     .child(self.render_status(cx)),
             )
