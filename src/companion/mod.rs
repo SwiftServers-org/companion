@@ -1,24 +1,46 @@
 //! The main window: sign-in, the sidebar (server switcher, file tree, who's online) and the
 //! editor with its tab bar and status bar. Layout follows the panel's Files page.
 
-use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::{Arc, LazyLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::{
     AnyElement, Context, Entity, FocusHandle, Focusable, Image, ImageFormat, IntoElement,
-    MouseButton, SharedString, Task, Window, actions, deferred, div, img, prelude::*, px, rgb,
+    MouseButton, Pixels, Point, SharedString, StyledText, Subscription, Task,
+    UniformListScrollHandle, Window, actions, anchored, deferred, div, img, prelude::*, px, rgb,
+    uniform_list,
 };
+use regex::Regex;
 use serde_json::{Value, json};
 
 use crate::api::{self, Api, FileEntry, PendingSignIn, ServerInfo, SignInState};
 use crate::config::{self, Config};
+use crate::console::{self, Console};
 use crate::editor::{Ai, Editor};
+use crate::field::{Field, FieldEvent};
 use crate::live::{self, COLOURS, DocStatus, Incoming, LiveDoc, Person, Socket, normalize_path};
+use crate::reload::{self, Outcome, Severity};
 use crate::ui;
 use crate::update;
 
-actions!(companion, [Save, SignOut, CloseFile, CheckForUpdates]);
+mod console_pane;
+mod file_actions;
+mod skript_reload;
+
+actions!(
+    companion,
+    [
+        Save,
+        SignOut,
+        CloseFile,
+        CheckForUpdates,
+        ReloadScript,
+        ToggleConsole,
+        NewFile,
+        NewFolder
+    ]
+);
 
 /// How often to look for a new release while the app stays open.
 const UPDATE_EVERY: std::time::Duration = std::time::Duration::from_secs(4 * 60 * 60);
@@ -46,6 +68,48 @@ enum Conn {
     Offline,
     Denied,
 }
+
+enum ConsoleConn {
+    Connecting,
+    Connected,
+    /// `Some` when it won't reconnect by itself.
+    Closed(Option<String>),
+}
+
+enum ReloadRun {
+    Saving,
+    Reloading,
+    Done(Outcome),
+    Unanswered(String),
+}
+
+/// A reload waiting for Skript's answer on the console.
+struct Watch {
+    id: u64,
+    path: String,
+    name: String,
+    collector: reload::Collector,
+    sent: bool,
+}
+
+#[derive(Clone, PartialEq)]
+enum TreeEdit {
+    NewFile { dir: String },
+    NewFolder { dir: String },
+    Rename { path: String },
+}
+
+struct RowMenu {
+    path: String,
+    is_file: bool,
+    at: Point<Pixels>,
+}
+
+/// Wings' answer when the server has no `sk` command.
+static UNKNOWN_COMMAND: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new("Unknown or incomplete command|Unknown command").expect("valid"));
+const RELOAD_TIMEOUT: Duration = Duration::from_secs(25);
+const CONSOLE_HEIGHT: f32 = 240.;
 
 struct SignIn {
     panel: String,
@@ -89,6 +153,30 @@ pub struct Companion {
     ai_choice: Option<bool>,
     update: UpdateState,
     _updates: Option<Task<()>>,
+    console: Option<Console>,
+    _console_pump: Option<Task<()>>,
+    console_conn: ConsoleConn,
+    console_lines: VecDeque<String>,
+    console_open: bool,
+    console_field: Entity<Field>,
+    console_scroll: UniformListScrollHandle,
+    console_notice: Option<String>,
+    /// Wings' power state while the console is connected.
+    power: Option<String>,
+    history: Vec<String>,
+    history_at: Option<usize>,
+    reloads: HashMap<String, ReloadRun>,
+    watch: Option<Watch>,
+    next_watch: u64,
+    report_open: bool,
+    tree_edit: Option<TreeEdit>,
+    tree_field: Entity<Field>,
+    tree_error: Option<String>,
+    row_menu: Option<RowMenu>,
+    confirm_delete: Option<String>,
+    /// Where New File and New Folder put things: the folder last clicked.
+    target_dir: String,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl Focusable for Companion {
@@ -118,9 +206,52 @@ fn file_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
+fn parent_of(path: &str) -> String {
+    match path.rfind('/') {
+        Some(0) | None => "/".into(),
+        Some(slash) => path[..slash].to_owned(),
+    }
+}
+
+fn count(n: usize, noun: &str) -> String {
+    format!("{n} {noun}{}", if n == 1 { "" } else { "s" })
+}
+
+/// What's wrong with a new file or folder name, if anything.
+fn name_problem(name: &str) -> Option<&'static str> {
+    if name.is_empty() {
+        Some("Give it a name.")
+    } else if name.contains('/') || name.contains('\\') {
+        Some("Names can't contain slashes.")
+    } else if name == "." || name == ".." {
+        Some("That name isn't allowed.")
+    } else {
+        None
+    }
+}
+
+/// The problems worth showing: Skript's note about a constant condition on an option is a
+/// switch the script author meant.
+fn visible(problems: &[reload::Problem]) -> Vec<&reload::Problem> {
+    problems
+        .iter()
+        .filter(|problem| !reload::is_quiet_note(problem))
+        .collect()
+}
+
 impl Companion {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Companion {
         let editor = cx.new(Editor::new);
+        let console_field = cx.new(|cx| Field::new("Type a command", cx));
+        let tree_field = cx.new(|cx| Field::new("Name", cx));
+        let subscriptions = vec![
+            cx.subscribe_in(&console_field, window, |this, _, event, window, cx| {
+                this.on_console_field(event, window, cx)
+            }),
+            cx.subscribe_in(&tree_field, window, |this, _, event, window, cx| {
+                this.on_tree_field(event, window, cx)
+            }),
+        ];
         let saved = config::load();
         let mut this = Companion {
             focus: cx.focus_handle(),
@@ -147,6 +278,28 @@ impl Companion {
             ai_choice: saved.as_ref().and_then(|saved| saved.ai_suggestions),
             update: UpdateState::Idle,
             _updates: None,
+            console: None,
+            _console_pump: None,
+            console_conn: ConsoleConn::Connecting,
+            console_lines: VecDeque::new(),
+            console_open: false,
+            console_field,
+            console_scroll: UniformListScrollHandle::new(),
+            console_notice: None,
+            power: None,
+            history: Vec::new(),
+            history_at: None,
+            reloads: HashMap::new(),
+            watch: None,
+            next_watch: 1,
+            report_open: false,
+            tree_edit: None,
+            tree_field,
+            tree_error: None,
+            row_menu: None,
+            confirm_delete: None,
+            target_dir: "/".into(),
+            _subscriptions: subscriptions,
         };
         this.start_updates(cx);
         #[cfg(feature = "demo")]
@@ -561,6 +714,19 @@ impl Companion {
             socket.close();
         }
         self._pump = None;
+        self.console = None;
+        self._console_pump = None;
+        self.console_lines.clear();
+        self.console_notice = None;
+        self.power = None;
+        self.reloads.clear();
+        self.watch = None;
+        self.report_open = false;
+        self.tree_edit = None;
+        self.tree_error = None;
+        self.row_menu = None;
+        self.confirm_delete = None;
+        self.target_dir = "/".into();
         self.server = None;
         self.people.clear();
         self.you = None;
@@ -596,6 +762,7 @@ impl Companion {
     }
 
     fn toggle_dir(&mut self, dir: String, cx: &mut Context<Self>) {
+        self.target_dir = dir.clone();
         if !self.expanded.remove(&dir) {
             self.expanded.insert(dir.clone());
             if !self.dirs.contains_key(&dir) {
@@ -653,8 +820,12 @@ impl Companion {
         let number = self.next_doc;
         self.next_doc += 1;
         let doc = LiveDoc::new(number, path.clone());
-        self.editor
-            .update(cx, |editor, cx| editor.open(doc, socket.clone(), cx));
+        let marks = self.marks_for(&path);
+        self.editor.update(cx, |editor, cx| {
+            editor.open(doc, socket.clone(), cx);
+            editor.set_marks(marks, cx);
+        });
+        self.target_dir = parent_of(&path);
         self.apply_ai(cx);
         if matches!(self.conn, Conn::Live) {
             socket.send(json!({ "t": "open", "doc": number, "path": path }));
@@ -805,17 +976,23 @@ impl Companion {
     // Saving
 
     fn save(&mut self, _: &Save, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(task) = self.write_doc(cx) {
+            task.detach();
+        }
+    }
+
+    /// Saves the open file. `None` when there's nothing this person can save; the task says
+    /// whether the save went through.
+    fn write_doc(&mut self, cx: &mut Context<Self>) -> Option<Task<bool>> {
         let editor = self.editor.read(cx);
-        let Some(doc) = editor.doc.as_ref() else {
-            return;
-        };
+        let doc = editor.doc.as_ref()?;
         if !editor.editable() || self.saving {
-            return;
+            return None;
         }
         let (Some(api), Some(server), Some(socket)) =
             (self.api.clone(), self.server.clone(), self.socket.clone())
         else {
-            return;
+            return None;
         };
         let number = doc.number;
         let path = doc.path.clone();
@@ -828,20 +1005,27 @@ impl Companion {
         self.saving = true;
         self.notice = None;
         cx.notify();
-        cx.spawn(async move |this, cx| {
+        Some(cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move { api.write(&server.identifier, &path, &text) })
                 .await;
-            let _ = this.update(cx, |this, cx| {
+            this.update(cx, |this, cx| {
                 this.saving = false;
-                match result {
-                    Ok(()) => socket.send(json!({ "t": "saved", "doc": number })),
-                    Err(error) => this.notice = Some(format!("Couldn't save: {error}")),
-                }
+                let saved = match result {
+                    Ok(()) => {
+                        socket.send(json!({ "t": "saved", "doc": number }));
+                        true
+                    }
+                    Err(error) => {
+                        this.notice = Some(format!("Couldn't save: {error}"));
+                        false
+                    }
+                };
                 cx.notify();
-            });
-        })
-        .detach();
+                saved
+            })
+            .unwrap_or(false)
+        }))
     }
 
     fn resolve(&mut self, use_disk: bool, cx: &mut Context<Self>) {
@@ -1302,7 +1486,23 @@ impl Companion {
                     .child("Loading files…"),
             );
         }
+        let new_in = match &self.tree_edit {
+            Some(TreeEdit::NewFile { dir }) => Some((dir.clone(), true)),
+            Some(TreeEdit::NewFolder { dir }) => Some((dir.clone(), false)),
+            _ => None,
+        };
+        let renaming = match &self.tree_edit {
+            Some(TreeEdit::Rename { path }) => Some(path.clone()),
+            _ => None,
+        };
+        if let Some((_, is_file)) = new_in.as_ref().filter(|(dir, _)| dir == "/") {
+            list = list.child(self.edit_row(0, *is_file, None));
+        }
         for (depth, path, entry) in rows {
+            if renaming.as_deref() == Some(path.as_str()) {
+                list = list.child(self.edit_row(depth, entry.is_file, Some(path.clone())));
+                continue;
+            }
             let active = open_path.as_deref() == Some(path.as_str());
             let expanded = self.expanded.contains(&path);
             let too_big = entry.is_file && entry.size > 1024 * 1024;
@@ -1380,6 +1580,24 @@ impl Companion {
             } else {
                 row.hover(|style| style.bg(ui::tint(0xffffff, 0.045)))
             };
+            let menu_path = path.clone();
+            let is_file = entry.is_file;
+            row = row.on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                    this.row_menu = Some(RowMenu {
+                        path: menu_path.clone(),
+                        is_file,
+                        at: event.position,
+                    });
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            );
+            let new_here = new_in
+                .as_ref()
+                .filter(|(dir, _)| !entry.is_file && *dir == path && expanded)
+                .map(|(_, is_file)| *is_file);
             row = if !entry.is_file {
                 row.on_click(cx.listener(move |this, _, _, cx| this.toggle_dir(path.clone(), cx)))
             } else if too_big {
@@ -1392,6 +1610,23 @@ impl Companion {
                 )
             };
             list = list.child(row);
+            if let Some(is_file) = new_here {
+                list = list.child(self.edit_row(depth + 1, is_file, None));
+            }
+        }
+        if let Some(error) = &self.tree_error {
+            list = list.child(
+                div()
+                    .mx(px(12.))
+                    .mt(px(4.))
+                    .px(px(8.))
+                    .py(px(6.))
+                    .rounded(px(6.))
+                    .bg(ui::tint(0xf14c4c, 0.12))
+                    .text_size(px(12.))
+                    .text_color(ui::danger())
+                    .child(error.clone()),
+            );
         }
         list.into_any_element()
     }
@@ -1566,6 +1801,20 @@ impl Companion {
                             .items_center()
                             .child(div().flex_1().child(section_label("Files")))
                             .child(
+                                ui::icon_button("new-file", "file-plus")
+                                    .tooltip(|_, cx| cx.new(|_| Tip("New file")).into())
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.new_file(&NewFile, window, cx)
+                                    })),
+                            )
+                            .child(
+                                ui::icon_button("new-folder", "folder-plus")
+                                    .tooltip(|_, cx| cx.new(|_| Tip("New folder")).into())
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.new_folder(&NewFolder, window, cx)
+                                    })),
+                            )
+                            .child(
                                 ui::icon_button("refresh", "refresh-cw")
                                     .tooltip(|_, cx| cx.new(|_| Tip("Refresh")).into())
                                     .on_click(cx.listener(|this, _, _, cx| this.refresh_tree(cx))),
@@ -1677,6 +1926,31 @@ impl Companion {
                             .border_1()
                             .border_color(rgb(colour))
                             .child(self.head(person.uuid.as_ref(), colour, 18.))
+                    })),
+            );
+        }
+        if reload::is_script(&doc.path) {
+            let label = match self.reloads.get(&doc.path) {
+                Some(ReloadRun::Saving) => "Saving…",
+                Some(ReloadRun::Reloading) => "Reloading…",
+                _ => "Reload",
+            };
+            bar = bar.child(
+                ui::secondary_button("reload-script", label)
+                    .h(px(30.))
+                    .occlude()
+                    .tooltip(|_, cx| {
+                        cx.new(|_| {
+                            Tip(if cfg!(target_os = "macos") {
+                                "Save, then reload with Skript (\u{21e7}\u{2318}S)"
+                            } else {
+                                "Save, then reload with Skript (Ctrl+Shift+S)"
+                            })
+                        })
+                        .into()
+                    })
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.reload_script(&ReloadScript, window, cx)
                     })),
             );
         }
@@ -2000,15 +2274,55 @@ impl Companion {
                 Conn::Offline => (ui::warning(), "Reconnecting".to_owned()),
                 Conn::Denied => (ui::danger(), "No access to files".to_owned()),
             };
-            bar = bar.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .text_color(ui::faint())
-                    .child(div().size(px(6.)).rounded_full().bg(dot))
-                    .child(label),
-            );
+            bar = bar
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .text_color(ui::faint())
+                        .child(div().size(px(6.)).rounded_full().bg(dot))
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .id("console-switch")
+                        .h(px(20.))
+                        .px(px(6.))
+                        .flex()
+                        .items_center()
+                        .gap(px(5.))
+                        .rounded(px(4.))
+                        .cursor_pointer()
+                        .text_color(if self.console_open {
+                            ui::text()
+                        } else {
+                            ui::faint()
+                        })
+                        .when(self.console_open, |item| item.bg(ui::hover()))
+                        .hover(|style| style.bg(ui::hover()).text_color(ui::text()))
+                        .child(ui::icon("terminal", 13., ui::faint()))
+                        .child("Console")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.toggle_console(&ToggleConsole, window, cx)
+                        })),
+                );
+            if let Some(ReloadRun::Done(Outcome::Loaded { problems, .. })) = editor
+                .doc
+                .as_ref()
+                .and_then(|doc| self.reloads.get(&doc.path))
+                && visible(problems).is_empty()
+            {
+                bar = bar.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(5.))
+                        .text_color(ui::faint())
+                        .child(ui::icon("circle-check", 13., ui::mint()))
+                        .child("Reloaded without problems"),
+                );
+            }
         }
         if let Some(doc) = editor.doc.as_ref().filter(|doc| doc.live) {
             let saved = if doc.status.missing {
@@ -2127,6 +2441,10 @@ impl Render for Companion {
             .on_action(cx.listener(Self::sign_out))
             .on_action(cx.listener(Self::close_file_action))
             .on_action(cx.listener(Self::check_for_updates_action))
+            .on_action(cx.listener(Self::reload_script))
+            .on_action(cx.listener(Self::toggle_console))
+            .on_action(cx.listener(Self::new_file))
+            .on_action(cx.listener(Self::new_folder))
             .size_full()
             .bg(ui::canvas())
             .font_family("Geist")
@@ -2147,15 +2465,19 @@ impl Render for Companion {
                     .flex_col()
                     .child(self.render_tab_bar(window, cx))
                     .child(self.render_body(cx))
+                    .children(self.render_report(cx))
+                    .children(self.render_console(cx))
                     .child(self.render_status(cx)),
             )
+            .children(self.render_row_menu(cx))
+            .children(self.render_confirm_delete(cx))
             .into_any_element()
     }
 }
 
 #[cfg(feature = "demo")]
 impl Companion {
-    pub fn demo_seed(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    pub fn demo_seed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use crate::editor::Peer;
         let screen = crate::demo::screen();
         let server = |name: &str, id: &str| ServerInfo {
@@ -2285,6 +2607,45 @@ impl Companion {
                     });
                 }
             });
+        }
+        match screen.as_str() {
+            "report" => {
+                let mut collector = reload::Collector::new("kits.sk");
+                let mut outcome = None;
+                for line in crate::demo::RELOAD.lines() {
+                    outcome = outcome.or(collector.push(line));
+                }
+                self.reloads
+                    .insert(path.into(), ReloadRun::Done(outcome.expect("demo reload")));
+                self.report_open = true;
+                let marks = self.marks_for(path);
+                self.editor
+                    .update(cx, |editor, cx| editor.set_marks(marks, cx));
+            }
+            "console" => {
+                self.console_open = true;
+                self.console_conn = ConsoleConn::Connected;
+                self.power = Some("running".into());
+                self.console_lines = crate::demo::CONSOLE.lines().map(str::to_owned).collect();
+                self.console_scroll.scroll_to_bottom();
+                self.console_field
+                    .update(cx, |field, cx| field.set("sk reload kits", 14..14, cx));
+            }
+            "menu" => {
+                self.row_menu = Some(RowMenu {
+                    path: "/plugins/Skript/scripts".into(),
+                    is_file: false,
+                    at: gpui::point(px(150.), px(392.)),
+                });
+                self.tree_edit = Some(TreeEdit::Rename {
+                    path: "/plugins/Skript/scripts/economy.sk".into(),
+                });
+                self.tree_field
+                    .update(cx, |field, cx| field.set("economy.sk", 0..7, cx));
+                window.focus(&self.tree_field.focus_handle(cx), cx);
+            }
+            "delete" => self.confirm_delete = Some("/plugins/Skript/scripts/welcome.sk".into()),
+            _ => {}
         }
     }
 }

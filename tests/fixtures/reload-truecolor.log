@@ -1,0 +1,47 @@
+sk reload broken.sk
+[22:24:07 INFO]: [38;2;170;170;170m[[38;2;255;170;0mSkript[38;2;170;170;170m] [0mReloading [38;2;255;170;0mbroken.sk[0m...
+[22:24:07 INFO]: [1m[38;2;255;170;0mLine 20:[0m[38;2;170;170;170m (broken.sk)[0m
+[22:24:07 INFO]: [38;2;255;255;85m    Empty configuration section! You might want to indent one or more of the subsequent lines to make them belong to this section or remove the colon at the end of the line if you don't want this line to start a section.[0m
+[22:24:07 INFO]: [38;2;255;170;0m    Line: [38;2;170;170;170mif player is op:[0m
+[22:24:07 INFO]:  
+[22:24:07 INFO]: [1m[38;2;255;85;85mLine 23:[0m[38;2;170;170;170m (broken.sk)[0m
+[22:24:07 INFO]: [38;2;255;85;85m    indentation error: expected 4 spaces, but found 8 spaces[0m
+[22:24:07 INFO]: [38;2;255;170;0m    Line: [38;2;170;170;170msend "b" to player[0m
+[22:24:07 INFO]:  
+[22:24:07 INFO]: [1m[38;2;255;85;85mLine 18:[0m[38;2;170;170;170m (broken.sk)[0m
+[22:24:07 INFO]: [38;2;255;85;85m    'else' has to be placed just after another 'if' or 'else if' section[0m
+[22:24:07 INFO]: [38;2;255;170;0m    Line: [38;2;170;170;170melse:[0m
+[22:24:07 INFO]:  
+[22:24:07 INFO]: [1m[38;2;255;170;0mLine 7:[0m[38;2;170;170;170m (broken.sk)[0m
+[22:24:07 INFO]: [38;2;255;255;85m    an inventory cannot be saved. That is, the contents of the variable {gui} will be lost when the server stops.[0m
+[22:24:07 INFO]: [38;2;255;170;0m    Line: [38;2;170;170;170mset {gui} to chest inventory with 3 rows named "Shop"[0m
+[22:24:07 INFO]:  
+[22:24:07 INFO]: [1m[38;2;255;85;85mLine 9:[0m[38;2;170;170;170m (broken.sk)[0m
+[22:24:07 INFO]: [38;2;255;85;85m    Can't understand this condition/effect: sned "hi" to player[0m
+[22:24:07 INFO]: [38;2;255;170;0m    Line: [38;2;170;170;170msned "hi" to player[0m
+[22:24:07 INFO]:  
+[22:24:07 INFO]: [1m[38;2;255;170;0mLine 10:[0m[38;2;170;170;170m (broken.sk)[0m
+[22:24:07 INFO]: [38;2;255;255;85m    List is missing 'and' or 'or', defaulting to 'and': "a", "b", "c"[0m
+[22:24:07 INFO]: [38;2;255;170;0m    Line: [38;2;170;170;170mset {_list::*} to "a", "b", "c"[0m
+[22:24:07 INFO]:  
+[22:24:07 INFO]: [1m[38;2;255;85;85mLine 11:[0m[38;2;170;170;170m (broken.sk)[0m
+[22:24:07 INFO]: [38;2;255;85;85m    Can't understand this expression: <aqua>Shop[0m
+[22:24:07 INFO]: [38;2;255;170;0m    Line: [38;2;170;170;170msend "%{@prefix}%" to player[0m
+[22:24:07 INFO]:  
+[22:24:07 INFO]: [1m[38;2;255;170;0mLine 12:[0m[38;2;170;170;170m (broken.sk)[0m
+[22:24:07 INFO]: [38;2;255;255;85m    The condition 'true is equal to true' will always be true.[0m
+[22:24:07 INFO]: [38;2;255;170;0m    Line: [38;2;170;170;170mif {@messages} is true:[0m
+[22:24:07 INFO]:  
+[22:24:07 INFO]: [1m[38;2;255;85;85mLine 14:[0m[38;2;170;170;170m (broken.sk)[0m
+[22:24:07 INFO]: [38;2;255;85;85m    The function sgg_err(player, text) does not exist.[0m
+[22:24:07 INFO]: [38;2;255;170;0m    Line: [38;2;170;170;170msgg_err(player, "oops")[0m
+[22:24:07 INFO]:  
+[22:24:07 INFO]: [38;2;170;170;170m[[38;2;255;170;0mSkript[38;2;170;170;170m] [38;2;255;85;85mEncountered [38;2;255;170;0m5 [38;2;255;85;85merrors while reloading [38;2;255;170;0mbroken.sk[38;2;255;85;85m! [38;2;170;170;170m([38;2;255;170;0m20ms[38;2;170;170;170m)[0m
+sk reload sub/utils.sk
+[22:24:11 INFO]: [38;2;170;170;170m[[38;2;255;170;0mSkript[38;2;170;170;170m] [0mReloading [38;2;255;170;0mutils.sk[0m...
+[22:24:11 INFO]: [38;2;170;170;170m[[38;2;255;170;0mSkript[38;2;170;170;170m] [38;2;85;255;85mSuccessfully reloaded [38;2;255;170;0mutils.sk[38;2;85;255;85m. [38;2;170;170;170m([38;2;255;170;0m3ms[38;2;170;170;170m)[0m
+sk reload clean.sk
+[22:24:15 INFO]: [38;2;170;170;170m[[38;2;255;170;0mSkript[38;2;170;170;170m] [0mReloading [38;2;255;170;0mclean.sk[0m...
+[22:24:15 INFO]: [38;2;170;170;170m[[38;2;255;170;0mSkript[38;2;170;170;170m] [38;2;85;255;85mSuccessfully reloaded [38;2;255;170;0mclean.sk[38;2;85;255;85m. [38;2;170;170;170m([38;2;255;170;0m3ms[38;2;170;170;170m)[0m
+sk reload nope.sk
+[22:24:19 INFO]: [38;2;170;170;170m[[38;2;255;170;0mSkript[38;2;170;170;170m] [38;2;170;0;0mCan't find the script [38;2;170;170;170m'[38;2;255;170;0mnope.sk[38;2;170;170;170m'[38;2;255;85;85m in the scripts folder![0m

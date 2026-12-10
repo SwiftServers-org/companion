@@ -5,11 +5,14 @@
 mod api;
 mod companion;
 mod config;
+mod console;
 #[cfg(feature = "demo")]
 mod demo;
 mod editor;
+mod field;
 mod highlight;
 mod live;
+mod reload;
 mod skript;
 mod suggest;
 mod ui;
@@ -66,9 +69,22 @@ fn main() {
             ];
             let _ = cx.text_system().add_fonts(fonts);
             cx.bind_keys(editor::key_bindings());
+            // `editor::bind` turns Cmd into Ctrl off the Mac.
+            cx.bind_keys(
+                [
+                    editor::bind("cmd-s", companion::Save, None),
+                    editor::bind("cmd-shift-s", companion::ReloadScript, None),
+                    editor::bind("cmd-w", companion::CloseFile, None),
+                    editor::bind("cmd-n", companion::NewFile, None),
+                    editor::bind("cmd-alt-n", companion::NewFolder, None),
+                    // VS Code's terminal toggle is Ctrl+` everywhere.
+                    Some(KeyBinding::new("ctrl-`", companion::ToggleConsole, None)),
+                ]
+                .into_iter()
+                .flatten(),
+            );
+            #[cfg(target_os = "macos")]
             cx.bind_keys([
-                KeyBinding::new("cmd-s", companion::Save, None),
-                KeyBinding::new("cmd-w", companion::CloseFile, None),
                 KeyBinding::new("cmd-q", Quit, None),
                 KeyBinding::new("cmd-h", Hide, None),
                 KeyBinding::new("cmd-alt-h", HideOthers, None),
@@ -101,7 +117,11 @@ fn main() {
                 menu(
                     "File",
                     vec![
+                        MenuItem::action("New File", companion::NewFile),
+                        MenuItem::action("New Folder", companion::NewFolder),
+                        MenuItem::separator(),
                         MenuItem::action("Save", companion::Save),
+                        MenuItem::action("Reload Script", companion::ReloadScript),
                         MenuItem::action("Close File", companion::CloseFile),
                     ],
                 ),
@@ -129,6 +149,8 @@ fn main() {
                 menu(
                     "View",
                     vec![
+                        MenuItem::action("Console", companion::ToggleConsole),
+                        MenuItem::separator(),
                         MenuItem::action("Show Suggestions", editor::TriggerSuggest),
                         MenuItem::action("Ask AI for a Suggestion", editor::TriggerAi),
                     ],

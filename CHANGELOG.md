@@ -2,6 +2,18 @@
 
 `scripts/release.sh` uses the section for the version being released as the release notes.
 
+## 0.4.0
+
+- Reload Skript scripts from the editor. The Reload button (Cmd+Shift+S on a Mac, Ctrl+Shift+S
+  elsewhere) saves the script, reloads it on the server and lists Skript's errors and warnings
+  under the editor. Each one is underlined on its line; click it to jump there.
+- Create, rename and delete files and folders. Use the buttons next to Files, or right-click a
+  file or folder. Deleted files go to the recycle bin on the panel's Files page, where they're kept
+  for a day.
+- A console under the editor. Open it from the status bar or with Ctrl+`. It shows the server's
+  output in colour, and Up and Down go through the commands you've sent.
+- Ctrl+S and the other shortcuts outside the editor now work on Windows and Linux.
+
 ## 0.3.1
 
 - Windows: the window has a proper title bar again. You can drag it, snap it, resize it from any

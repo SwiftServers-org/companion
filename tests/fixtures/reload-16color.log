@@ -1,0 +1,43 @@
+sk reload broken.sk
+[22:25:08 INFO]: [37m[[33mSkript[37m] [0mReloading [33mbroken.sk[0m...
+[22:25:08 INFO]: [1m[33mLine 20:[0m[37m (broken.sk)[0m
+[22:25:08 INFO]: [93m    Empty configuration section! You might want to indent one or more of the subsequent lines to make them belong to this section or remove the colon at the end of the line if you don't want this line to start a section.[0m
+[22:25:08 INFO]: [33m    Line: [37mif player is op:[0m
+[22:25:08 INFO]:  
+[22:25:08 INFO]: [1m[91mLine 23:[0m[37m (broken.sk)[0m
+[22:25:08 INFO]: [91m    indentation error: expected 4 spaces, but found 8 spaces[0m
+[22:25:08 INFO]: [33m    Line: [37msend "b" to player[0m
+[22:25:08 INFO]:  
+[22:25:08 INFO]: [1m[91mLine 18:[0m[37m (broken.sk)[0m
+[22:25:08 INFO]: [91m    'else' has to be placed just after another 'if' or 'else if' section[0m
+[22:25:08 INFO]: [33m    Line: [37melse:[0m
+[22:25:08 INFO]:  
+[22:25:08 INFO]: [1m[33mLine 7:[0m[37m (broken.sk)[0m
+[22:25:08 INFO]: [93m    an inventory cannot be saved. That is, the contents of the variable {gui} will be lost when the server stops.[0m
+[22:25:08 INFO]: [33m    Line: [37mset {gui} to chest inventory with 3 rows named "Shop"[0m
+[22:25:08 INFO]:  
+[22:25:08 INFO]: [1m[91mLine 9:[0m[37m (broken.sk)[0m
+[22:25:08 INFO]: [91m    Can't understand this condition/effect: sned "hi" to player[0m
+[22:25:08 INFO]: [33m    Line: [37msned "hi" to player[0m
+[22:25:08 INFO]:  
+[22:25:08 INFO]: [1m[33mLine 10:[0m[37m (broken.sk)[0m
+[22:25:08 INFO]: [93m    List is missing 'and' or 'or', defaulting to 'and': "a", "b", "c"[0m
+[22:25:08 INFO]: [33m    Line: [37mset {_list::*} to "a", "b", "c"[0m
+[22:25:08 INFO]:  
+[22:25:08 INFO]: [1m[91mLine 11:[0m[37m (broken.sk)[0m
+[22:25:08 INFO]: [91m    Can't understand this expression: <aqua>Shop[0m
+[22:25:08 INFO]: [33m    Line: [37msend "%{@prefix}%" to player[0m
+[22:25:08 INFO]:  
+[22:25:08 INFO]: [1m[33mLine 12:[0m[37m (broken.sk)[0m
+[22:25:08 INFO]: [93m    The condition 'true is equal to true' will always be true.[0m
+[22:25:08 INFO]: [33m    Line: [37mif {@messages} is true:[0m
+[22:25:08 INFO]:  
+[22:25:08 INFO]: [1m[91mLine 14:[0m[37m (broken.sk)[0m
+[22:25:08 INFO]: [91m    The function sgg_err(player, text) does not exist.[0m
+[22:25:08 INFO]: [33m    Line: [37msgg_err(player, "oops")[0m
+[22:25:08 INFO]:  
+[22:25:08 INFO]: [37m[[33mSkript[37m] [91mEncountered [33m5 [91merrors while reloading [33mbroken.sk[91m! [37m([33m21ms[37m)[0m
+sk reload -old.sk
+[22:25:12 INFO]: [37m[[33mSkript[37m] [33mold.sk[0m is currently disabled. Use [37m/[33mskript [36menable [91m-old.sk[0m to enable it.
+sk reload old.sk
+[22:25:16 INFO]: [37m[[33mSkript[37m] [33mold.sk[0m is currently disabled. Use [37m/[33mskript [36menable [91mold.sk[0m to enable it.

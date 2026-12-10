@@ -19,6 +19,7 @@ use gpui::{
 use crate::api::Api;
 use crate::highlight::{FOREGROUND, Highlights, Span};
 use crate::live::{COLOURS, LiveDoc, Person, Socket};
+use crate::reload::Severity;
 use crate::suggest::{self, Kind as SuggestKind};
 
 actions!(
@@ -100,6 +101,9 @@ const SELECTION: u32 = 0x264f78;
 const SELECTION_INACTIVE: u32 = 0x3a3d41;
 const INDENT_GUIDE: u32 = 0x404040;
 const INDENT_GUIDE_ACTIVE: u32 = 0x707070;
+// Monaco's editorError and editorWarning foregrounds.
+const SQUIGGLE_ERROR: u32 = 0xf14c4c;
+const SQUIGGLE_WARNING: u32 = 0xcca700;
 
 fn rgba(colour: u32, alpha: f32) -> Hsla {
     let mut hsla: Hsla = rgb(colour).into();
@@ -273,6 +277,8 @@ pub struct Editor {
     typed: Option<Typed>,
     epoch: u64,
     widget_anchor: Option<Point<Pixels>>,
+    /// Lines Skript reported a problem on, 0-based, from the last reload.
+    marks: Vec<(usize, Severity)>,
 }
 
 impl Focusable for Editor {
@@ -317,6 +323,7 @@ impl Editor {
             typed: None,
             epoch: 0,
             widget_anchor: None,
+            marks: Vec::new(),
         }
     }
 
@@ -349,8 +356,37 @@ impl Editor {
         self.ghost = None;
         self.suggest = None;
         self._ai_task = None;
+        self.marks.clear();
         cx.notify();
         self.doc.take()
+    }
+
+    /// Underlines the lines a reload reported, 1-based as Skript numbers them.
+    pub fn set_marks(&mut self, marks: Vec<(usize, Severity)>, cx: &mut Context<Self>) {
+        self.marks = marks
+            .into_iter()
+            .filter_map(|(line, severity)| Some((line.checked_sub(1)?, severity)))
+            .collect();
+        cx.notify();
+    }
+
+    /// Puts the cursor at the start of a 1-based line's code and scrolls it to the middle.
+    pub fn go_to_line(&mut self, line: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let index = line.saturating_sub(1).min(self.lines.len() - 1);
+        let range = self.line_range(index);
+        let indent = self.content[range.clone()]
+            .find(|c: char| !c.is_whitespace())
+            .unwrap_or(0);
+        self.select(range.start + indent, range.start + indent);
+        self.goal_column = None;
+        if let Some(bounds) = self.last_bounds {
+            self.scroll.y = PAD_TOP + LINE_H * index as f32 - bounds.size.height / 2.;
+            self.clamp_scroll();
+        }
+        self.ensure_visible();
+        window.focus(&self.focus, cx);
+        self.wake_caret(cx);
+        cx.notify();
     }
 
     /// Sets (or clears) the AI completion config.
@@ -2542,6 +2578,25 @@ impl Element for EditorElement {
                     });
                 }
             }
+            if let Some(&(_, severity)) = editor.marks.iter().find(|(line, _)| *line == index) {
+                let colour = match severity {
+                    Severity::Error => SQUIGGLE_ERROR,
+                    Severity::Warning => SQUIGGLE_WARNING,
+                };
+                let indent = shown.len() - shown.trim_start().len();
+                runs = split_run(runs, indent);
+                let mut at = 0;
+                for run in runs.iter_mut() {
+                    if at >= indent {
+                        run.underline = Some(UnderlineStyle {
+                            color: Some(rgb(colour).into()),
+                            thickness: px(1.),
+                            wavy: true,
+                        });
+                    }
+                    at += run.len;
+                }
+            }
             if ghost.is_some() && index == cursor_line {
                 let first_part = expand(ghost_parts[0]).0;
                 let column = cursor - range.start;
@@ -2717,10 +2772,11 @@ impl Element for EditorElement {
             }
 
             let number = (index + 1).to_string();
-            let colour = if index == cursor_line {
-                LINE_NUMBER_ACTIVE
-            } else {
-                LINE_NUMBER
+            let colour = match editor.marks.iter().find(|(line, _)| *line == index) {
+                Some((_, Severity::Error)) => SQUIGGLE_ERROR,
+                Some((_, Severity::Warning)) => SQUIGGLE_WARNING,
+                None if index == cursor_line => LINE_NUMBER_ACTIVE,
+                None => LINE_NUMBER,
             };
             let number_line = window.text_system().shape_line(
                 SharedString::from(number.clone()),
@@ -2991,6 +3047,29 @@ fn ghost_run(len: usize) -> TextRun {
         underline: None,
         strikethrough: None,
     }
+}
+
+/// Splits the run that byte `at` falls inside, so a run starts there.
+fn split_run(runs: Vec<TextRun>, at: usize) -> Vec<TextRun> {
+    let mut out = Vec::with_capacity(runs.len() + 1);
+    let mut position = 0;
+    for run in runs {
+        let end = position + run.len;
+        if at > position && at < end {
+            out.push(TextRun {
+                len: at - position,
+                ..run.clone()
+            });
+            out.push(TextRun {
+                len: end - at,
+                ..run
+            });
+        } else {
+            out.push(run);
+        }
+        position = end;
+    }
+    out
 }
 
 /// Inserts `run` at byte `at`, splitting whichever run it falls in.

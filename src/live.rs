@@ -124,7 +124,7 @@ enum Ended {
     Dropped { denied: bool },
 }
 
-fn set_timeout(socket: &WebSocket<MaybeTlsStream<TcpStream>>) {
+pub(crate) fn set_timeout(socket: &WebSocket<MaybeTlsStream<TcpStream>>) {
     let stream: Option<&TcpStream> = match socket.get_ref() {
         MaybeTlsStream::Plain(stream) => Some(stream),
         MaybeTlsStream::NativeTls(stream) => Some(stream.get_ref()),
@@ -211,7 +211,7 @@ fn session(
     }
 }
 
-fn would_block(error: &std::io::Error) -> bool {
+pub(crate) fn would_block(error: &std::io::Error) -> bool {
     matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut)
 }
 

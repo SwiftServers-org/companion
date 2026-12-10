@@ -99,19 +99,23 @@ icons!(
     "chevron-down",
     "chevron-right",
     "circle-alert",
+    "circle-check",
+    "circle-x",
     "copy",
     "database",
+    "file",
     "file-archive",
     "file-audio",
-    "file-code-2",
     "file-code",
+    "file-code-2",
     "file-image",
     "file-json",
+    "file-plus",
     "file-text",
     "file-video",
-    "file",
-    "folder-open",
     "folder",
+    "folder-open",
+    "folder-plus",
     "globe",
     "key-round",
     "link-2",
@@ -119,12 +123,16 @@ icons!(
     "log-out",
     "minus",
     "panel-left",
+    "pencil",
     "refresh-cw",
     "search",
     "server",
     "settings-2",
     "sparkles",
     "square",
+    "terminal",
+    "trash-2",
+    "triangle-alert",
     "users",
     "x",
 );
@@ -256,6 +264,15 @@ pub fn primary(id: impl Into<SharedString>, label: impl Into<SharedString>) -> S
         .bg(mint())
         .text_color(canvas())
         .hover(|style| style.bg(mint_hover()))
+        .child(label.into())
+}
+
+/// Red button for something that can't be taken back in one click.
+pub fn danger_button(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Stateful<Div> {
+    button(id)
+        .bg(danger())
+        .text_color(text())
+        .hover(|style| style.opacity(0.9))
         .child(label.into())
 }
 

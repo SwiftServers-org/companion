@@ -103,7 +103,8 @@ impl Api {
                 }
             ),
             429 => bail!("Too many requests; try again in a moment."),
-            code => bail!("The panel answered {code}. {detail}"),
+            code if detail.is_empty() => bail!("The panel answered {code}."),
+            _ => bail!("{detail}"),
         }
     }
 
@@ -171,6 +172,78 @@ impl Api {
             .as_str()
             .map(str::to_owned)
             .ok_or_else(|| anyhow!("The panel sent no console token."))
+    }
+
+    /// The panel's own origin, which Wings checks on its console socket.
+    pub fn origin(&self) -> String {
+        self.base.clone()
+    }
+
+    /// The console token and the Wings socket it's for.
+    pub fn console_socket(&self, server: &str) -> Result<(String, String)> {
+        let body = self.get(&format!("/api/client/servers/{server}/websocket"), &[])?;
+        let field = |name: &str| {
+            body["data"][name]
+                .as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| anyhow!("The panel sent no console socket."))
+        };
+        Ok((field("token")?, field("socket")?))
+    }
+
+    fn post(&self, server: &str, path: &str, body: Value) -> Result<Value> {
+        let response = self
+            .agent
+            .post(format!("{}/api/client/servers/{server}{path}", self.base))
+            .header("Authorization", format!("Bearer {}", self.key))
+            .header("Accept", "application/json")
+            .send_json(body)
+            .map_err(|error| anyhow!("Couldn't reach the panel: {error}"))?;
+        Self::check(response)
+    }
+
+    /// Runs a console command, as the panel's console does.
+    pub fn command(&self, server: &str, command: &str) -> Result<()> {
+        self.post(
+            server,
+            "/command",
+            serde_json::json!({ "command": command }),
+        )
+        .map(|_| ())
+    }
+
+    pub fn create_folder(&self, server: &str, root: &str, name: &str) -> Result<()> {
+        self.post(
+            server,
+            "/files/create-folder",
+            serde_json::json!({ "root": root, "name": name }),
+        )
+        .map(|_| ())
+    }
+
+    /// Renames or moves `from` to `to`, both relative to `root`.
+    pub fn rename(&self, server: &str, root: &str, from: &str, to: &str) -> Result<()> {
+        let response = self
+            .agent
+            .put(format!(
+                "{}/api/client/servers/{server}/files/rename",
+                self.base
+            ))
+            .header("Authorization", format!("Bearer {}", self.key))
+            .header("Accept", "application/json")
+            .send_json(serde_json::json!({ "root": root, "files": [{ "from": from, "to": to }] }))
+            .map_err(|error| anyhow!("Couldn't reach the panel: {error}"))?;
+        Self::check(response).map(|_| ())
+    }
+
+    /// The file manager's Delete: the file goes to the recycle bin, which keeps it for a day.
+    pub fn recycle(&self, server: &str, root: &str, name: &str) -> Result<()> {
+        self.post(
+            server,
+            "/files/recycle",
+            serde_json::json!({ "root": root, "files": [name] }),
+        )
+        .map(|_| ())
     }
 
     /// Saving through the panel keeps file history and the activity log working.
