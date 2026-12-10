@@ -101,6 +101,11 @@ A few things made cross-compiling work:
   [libdmg-hfsplus](https://github.com/mozilla/libdmg-hfsplus). The app inside is signed ad hoc
   with [rcodesign](https://github.com/indygreg/apple-platform-rs).
 
+### Releasing
+
+`scripts/release.sh` builds everything and publishes a GitHub release for the version in
+`Cargo.toml`, with notes from `CHANGELOG.md`. The steps are in [AGENTS.md](AGENTS.md#releasing).
+
 ### Working on the UI
 
 `cargo run --features demo` with `SWIFT_DEMO=main` fills the window with sample servers, files and

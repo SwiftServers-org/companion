@@ -13,7 +13,8 @@ docker image inspect companion-dmg >/dev/null 2>&1 \
 
 rm -rf "$stage" "$out/SwiftServers-Companion.dmg" "$out/SwiftServers-Companion.zip"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp "$root/package/Info.plist" "$app/Contents/Info.plist"
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/Cargo.toml" | head -1)
+sed "s/@VERSION@/$version/g" "$root/package/Info.plist" > "$app/Contents/Info.plist"
 printf 'APPL????' > "$app/Contents/PkgInfo"
 
 docker run --rm -v "$root":/work -w /work companion-macos sh -ec '

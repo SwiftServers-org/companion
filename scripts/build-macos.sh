@@ -3,6 +3,8 @@
 #
 #   MACOS_SDK=/path/to/MacOSX.sdk scripts/build-macos.sh [aarch64-apple-darwin|x86_64-apple-darwin]
 #
+# CARGO_COMMAND and CARGO_ARGS run something other than a release build (scripts/check.sh).
+#
 # The SDK comes from Xcode on a Mac (Xcode.app/Contents/Developer/Platforms/MacOSX.platform/
 # Developer/SDKs/MacOSX.sdk); copy it over, it isn't something we can ship.
 set -euo pipefail
@@ -29,4 +31,4 @@ docker run --rm \
     cargo fetch --target $target
     # The vendored gpui_platform_apple build script needs gpui's sources (see vendor/README.md).
     export GPUI_CRATE_DIR=\$(ls -d /usr/local/cargo/registry/src/*/gpui-0.3.0 | head -1)
-    cargo build --release --target $target"
+    cargo ${CARGO_COMMAND:-build} --release --target $target ${CARGO_ARGS:-}"

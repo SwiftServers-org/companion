@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Cross-compiles dist/SwiftServers-Companion.exe in Docker with cargo-xwin, which downloads
 # Microsoft's CRT and SDK libraries on first use (you accept their license by running it).
+# CARGO_COMMAND and CARGO_ARGS run something other than a release build (scripts/check.sh).
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 
@@ -14,7 +15,8 @@ docker run --rm \
   -v "${CARGO_HOME:-$HOME/.cargo}/registry":/usr/local/cargo/registry \
   -e XWIN_ACCEPT_LICENSE=1 -e XWIN_CACHE_DIR=/xwin \
   -e GPUI_SHADERS_DIR=/work/package/windows-shaders \
-  -w /work companion-windows cargo xwin build --release --target x86_64-pc-windows-msvc
+  -w /work companion-windows cargo xwin ${CARGO_COMMAND:-build} --release --target x86_64-pc-windows-msvc ${CARGO_ARGS:-}
 
+[ "${CARGO_COMMAND:-build}" = build ] || exit 0
 cp "$root/target-windows/x86_64-pc-windows-msvc/release/swift-companion.exe" "$root/dist/SwiftServers-Companion.exe"
 echo "dist/SwiftServers-Companion.exe"

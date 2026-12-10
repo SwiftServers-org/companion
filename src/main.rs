@@ -22,7 +22,10 @@ use gpui::{
 actions!(app, [Quit, Hide, HideOthers, ShowAll]);
 
 fn main() {
+    // rustls deprecated its ring provider in favour of aws-lc-rs, which is much harder to
+    // cross-compile for Windows. ring is still fine for a TLS client.
     #[cfg(windows)]
+    #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
     // `--check-connection` makes one request to the panel and writes the result to a file, since
     // there's no console to print to on Windows. Handy when someone can't sign in.

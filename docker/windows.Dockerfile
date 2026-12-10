@@ -12,3 +12,4 @@ RUN dpkg --add-architecture i386 \
  && ln -s /usr/bin/llvm-rc-16 /usr/local/bin/llvm-rc \
  && rustup target add x86_64-pc-windows-msvc \
  && cargo install cargo-xwin --locked
+RUN rustup component add clippy rustfmt
