@@ -6,8 +6,8 @@ use std::sync::{Arc, LazyLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::{
-    AnyElement, Context, Entity, FocusHandle, Focusable, Image, ImageFormat, IntoElement,
-    MouseButton, Pixels, Point, SharedString, StyledText, Subscription, Task,
+    AnyElement, Context, Entity, ExternalPaths, FocusHandle, Focusable, Image, ImageFormat,
+    IntoElement, MouseButton, Pixels, Point, SharedString, StyledText, Subscription, Task,
     UniformListScrollHandle, Window, actions, anchored, deferred, div, img, prelude::*, px, rgb,
     uniform_list,
 };
@@ -20,6 +20,7 @@ use crate::console::{self, Console};
 use crate::editor::{Ai, Editor};
 use crate::field::{Field, FieldEvent};
 use crate::live::{self, COLOURS, DocStatus, Incoming, LiveDoc, Person, Socket, normalize_path};
+use crate::mcp;
 use crate::reload::{self, Outcome, Severity};
 use crate::ui;
 use crate::update;
@@ -37,6 +38,7 @@ use server_console::{Sample, ServerState, Usage};
 enum View {
     Console,
     Files,
+    Settings,
 }
 
 actions!(
@@ -163,6 +165,14 @@ pub struct Companion {
     notice: Option<String>,
     /// `None` until the user has answered the AI prompt.
     ai_choice: Option<bool>,
+    /// The page the gear came from, so a second click goes back to it.
+    settings_return: View,
+    /// Set for a moment after the MCP address is copied.
+    settings_copied: bool,
+    /// `None` until the user has turned the MCP server on or off.
+    mcp_on: Option<bool>,
+    mcp_server: Option<mcp::Local>,
+    mcp_error: Option<String>,
     update: UpdateState,
     _updates: Option<Task<()>>,
     console: Option<Console>,
@@ -304,6 +314,11 @@ impl Companion {
             saving: false,
             notice: None,
             ai_choice: saved.as_ref().and_then(|saved| saved.ai_suggestions),
+            settings_return: View::Files,
+            settings_copied: false,
+            mcp_on: saved.as_ref().map(|saved| saved.mcp_enabled),
+            mcp_server: None,
+            mcp_error: None,
             update: UpdateState::Idle,
             _updates: None,
             console: None,
@@ -345,6 +360,9 @@ impl Companion {
         if crate::demo::wanted() {
             this.demo_seed(window, cx);
             return this;
+        }
+        if this.mcp_on == Some(true) {
+            this.start_mcp();
         }
         match saved {
             Some(saved) if !saved.api_key.is_empty() => {
@@ -915,6 +933,34 @@ impl Companion {
         let _ = config::save(&saved);
         self.apply_ai(cx);
         cx.notify();
+    }
+
+    /// The settings menu's MCP switch. It is remembered in the config folder.
+    fn choose_mcp(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.mcp_on = Some(on);
+        let mut saved = config::load().unwrap_or_default();
+        saved.mcp_enabled = on;
+        let _ = config::save(&saved);
+        if on {
+            self.start_mcp();
+        } else {
+            self.mcp_server = None;
+            self.mcp_error = None;
+        }
+        cx.notify();
+    }
+
+    fn start_mcp(&mut self) {
+        match mcp::start() {
+            Ok(server) => {
+                self.mcp_server = Some(server);
+                self.mcp_error = None;
+            }
+            Err(error) => {
+                self.mcp_server = None;
+                self.mcp_error = Some(format!("Couldn't listen on port {}: {error}", mcp::PORT));
+            }
+        }
     }
 
     fn close_file(&mut self, cx: &mut Context<Self>) {
@@ -1524,7 +1570,12 @@ impl Companion {
             .overflow_y_scroll()
             .pb(px(8.))
             .flex()
-            .flex_col();
+            .flex_col()
+            // Files dragged in from the computer land in the folder the tree points at.
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                window.activate_window();
+                this.upload_paths(paths.paths().to_vec(), cx);
+            }));
         if let Some(error) = root.and_then(|root| root.error.clone()) {
             list = list.child(
                 div()
@@ -1814,6 +1865,19 @@ impl Companion {
                     ),
             )
             .child(
+                ui::icon_button("settings", "settings-2")
+                    .tooltip(|_, cx| cx.new(|_| Tip("Settings")).into())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if this.view == View::Settings {
+                            this.view = this.settings_return;
+                        } else {
+                            this.settings_return = this.view;
+                            this.view = View::Settings;
+                        }
+                        cx.notify();
+                    })),
+            )
+            .child(
                 ui::icon_button("sign-out", "log-out")
                     .tooltip(|_, cx| cx.new(|_| Tip("Sign out")).into())
                     .on_click(
@@ -1821,6 +1885,240 @@ impl Companion {
                     ),
             )
             .into_any_element()
+    }
+
+    /// The Settings page: a category rail and the category's settings.
+    fn render_settings(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let controls = Self::window_controls(window);
+        let header = Self::drag_strip(52.)
+            .w_full()
+            .pl(px(16.))
+            .pr(px(if controls.is_some() { 0. } else { 16. }))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .bg(ui::surface())
+            .border_b_1()
+            .border_color(ui::border())
+            .child(
+                div()
+                    .text_size(px(14.))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(ui::text())
+                    .child("Settings"),
+            )
+            .child(div().flex_1())
+            .children(controls);
+        let categories = div()
+            .w(px(200.))
+            .h_full()
+            .flex_none()
+            .p(px(10.))
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .border_r_1()
+            .border_color(ui::border())
+            .child(
+                div()
+                    .id("settings-experimental")
+                    .h(px(32.))
+                    .px(px(10.))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .rounded(px(6.))
+                    .bg(ui::hover())
+                    .text_size(px(13.))
+                    .text_color(ui::text())
+                    .child(ui::icon("flask-conical", 15., ui::mint()))
+                    .child("Experimental"),
+            );
+        let page = div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .p(px(24.))
+            .flex()
+            .flex_col()
+            .gap(px(16.))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .text_size(px(16.))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(ui::text())
+                            .child("Experimental"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .line_height(px(19.))
+                            .text_color(ui::muted())
+                            .child(
+                                "Features that are still being worked on. They can change or go away.",
+                            ),
+                    ),
+            )
+            .child(self.render_mcp_setting(cx));
+        div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .child(header)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .child(categories)
+                    .child(page),
+            )
+            .into_any_element()
+    }
+
+    /// The MCP server switch, and once it's on, the address to copy.
+    fn render_mcp_setting(&self, cx: &mut Context<Self>) -> AnyElement {
+        let on = self.mcp_on == Some(true);
+        let mut card = div()
+            .p(px(16.))
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .rounded(px(12.))
+            .bg(ui::surface())
+            .border_1()
+            .border_color(ui::border())
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap(px(16.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(3.))
+                            .child(
+                                div()
+                                    .text_size(px(13.))
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(ui::text())
+                                    .child("MCP server"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .line_height(px(17.))
+                                    .text_color(ui::muted())
+                                    .child("Lets an AI app read and change your files and use the console. Only this computer can reach it."),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("settings-mcp-switch")
+                            .mt(px(1.))
+                            .w(px(34.))
+                            .h(px(20.))
+                            .px(px(3.))
+                            .flex()
+                            .items_center()
+                            .when(on, |switch| switch.justify_end())
+                            .when(!on, |switch| switch.justify_start())
+                            .rounded_full()
+                            .cursor_pointer()
+                            .bg(if on { ui::mint() } else { ui::border_strong() })
+                            .child(
+                                div()
+                                    .size(px(14.))
+                                    .rounded_full()
+                                    .bg(if on { ui::canvas() } else { ui::faint() }),
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| this.choose_mcp(!on, cx))),
+                    ),
+            );
+        if let Some(url) = self.mcp_server.as_ref().map(|server| server.url()) {
+            let copied = self.settings_copied;
+            card = card.child(
+                div()
+                    .p(px(4.))
+                    .pl(px(10.))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .rounded(px(8.))
+                    .bg(ui::raised())
+                    .border_1()
+                    .border_color(ui::border())
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .font_family("Geist Mono")
+                            .text_size(px(12.))
+                            .text_color(ui::mint())
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .whitespace_nowrap()
+                            .child(url),
+                    )
+                    .child(
+                        div()
+                            .id("copy-mcp-address")
+                            .h(px(26.))
+                            .px(px(8.))
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .rounded(px(6.))
+                            .cursor_pointer()
+                            .text_size(px(12.))
+                            .text_color(if copied { ui::mint() } else { ui::secondary() })
+                            .hover(|style| style.bg(ui::hover()).text_color(ui::text()))
+                            .child(ui::icon(
+                                if copied { "check" } else { "copy" },
+                                14.,
+                                if copied { ui::mint() } else { ui::faint() },
+                            ))
+                            .child(if copied { "Copied" } else { "Copy" })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let Some(url) = this.mcp_server.as_ref().map(|server| server.url())
+                                else {
+                                    return;
+                                };
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(url));
+                                this.settings_copied = true;
+                                cx.notify();
+                                cx.spawn(async move |this, cx| {
+                                    cx.background_executor()
+                                        .timer(std::time::Duration::from_secs(2))
+                                        .await;
+                                    let _ = this.update(cx, |this, cx| {
+                                        this.settings_copied = false;
+                                        cx.notify();
+                                    });
+                                })
+                                .detach();
+                            })),
+                    ),
+            );
+        } else if let Some(error) = &self.mcp_error {
+            card = card.child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(ui::danger())
+                    .child(error.clone()),
+            );
+        }
+        card.into_any_element()
     }
 
     fn render_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -2547,6 +2845,12 @@ impl Render for Companion {
             .on_action(cx.listener(Self::new_file))
             .on_action(cx.listener(Self::new_folder))
             .on_action(cx.listener(Self::show_console_action))
+            // A file dragged over any part of the window brings the window to the front, so the
+            // rest of it, the file tree included, is within reach of the drag.
+            .drag_over::<ExternalPaths>(|style, _, window, _| {
+                window.activate_window();
+                style
+            })
             .size_full()
             .bg(ui::canvas())
             .font_family("Geist")
@@ -2568,6 +2872,8 @@ impl Render for Companion {
                     .map(|main| {
                         if self.view == View::Console && self.server.is_some() {
                             main.child(self.render_console_page(window, cx))
+                        } else if self.view == View::Settings {
+                            main.child(self.render_settings(window, cx))
                         } else {
                             main.child(self.render_tab_bar(window, cx))
                                 .child(self.render_body(cx))
@@ -2801,6 +3107,11 @@ impl Companion {
                 window.focus(&self.tree_field.focus_handle(cx), cx);
             }
             "delete" => self.confirm_delete = Some("/plugins/Skript/scripts/welcome.sk".into()),
+            "settings" => {
+                self.mcp_on = Some(true);
+                self.start_mcp();
+                self.view = View::Settings;
+            }
             _ => {}
         }
     }

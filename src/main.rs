@@ -12,6 +12,7 @@ mod editor;
 mod field;
 mod highlight;
 mod live;
+mod mcp;
 mod reload;
 mod skript;
 mod suggest;
@@ -42,6 +43,12 @@ fn main() {
         };
         let _ = std::fs::write("companion-check.txt", outcome);
         return;
+    }
+    // `--mcp` runs the app as an MCP server over stdio, with no window, so an AI app can use the
+    // panel's files and console. It uses the API key the app saved, so the app has to be signed
+    // in first.
+    if std::env::args().any(|arg| arg == "--mcp") {
+        mcp::run();
     }
     gpui_platform::application()
         .with_assets(ui::Assets)

@@ -53,5 +53,7 @@ it again.
   panel repo. Don't change request or message formats here without the panel being changed too.
 - `vendor/gpui_platform_apple` is patched (see `vendor/README.md`). If you update GPUI, redo the
   patch on the new version and rebuild `package/windows-shaders/` (README, Cross-compiling).
+- The MCP server (`src/mcp.rs`, started with `--mcp`) is for AI apps. It is a thin wrapper over
+  `api`, `live` and `console`, so add tools there rather than new panel requests.
 - Settings (including the API key) live in the user's config folder; never log the key.
 - AI suggestions stay off until the user turns them on. Keep it that way.

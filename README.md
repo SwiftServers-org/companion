@@ -19,7 +19,8 @@ macOS, Windows and Linux.
   `sk reload` and lists what Skript found, with each problem underlined in the editor. Click a
   problem to jump to its line.
 - Create, rename and delete files and folders from the file tree (right-click a row). Deleted
-  files go to the panel's recycle bin for a day.
+  files go to the panel's recycle bin for a day. Drag files from your computer onto the tree to
+  upload them into the folder it's showing.
 - A Console page with the server's state, Start, Restart, Stop and Force stop, live CPU, memory,
   disk and network use, the startup queue, and the console with a filter and command history.
   There's also a smaller console under the editor (Ctrl+`).
@@ -88,6 +89,43 @@ On Windows, use Ctrl where this says Cmd.
 | Ctrl+Space | Show suggestions |
 | Option+\ | Ask the AI for a suggestion |
 
+## AI tools (MCP)
+
+The app can run as an [MCP](https://modelcontextprotocol.io) server, so an AI app that speaks MCP
+can work with your servers, files and console. There are two ways in.
+
+**From the app.** Click the gear at the bottom left of the sidebar. The Settings page opens, with
+one category on the left: **Experimental**. Turn on **MCP server** there. The app then listens on
+`http://127.0.0.1:8790/mcp`, the page shows that address, and **Copy** puts it on your clipboard.
+Add it to the AI app as an HTTP MCP server, for example:
+
+```sh
+claude mcp add --transport http swift-companion http://127.0.0.1:8790/mcp
+```
+
+Only this computer can reach that address. The switch is off until you turn it on, and the app
+remembers it.
+
+**From the AI app.** If the AI app starts the program itself, run it with `--mcp` and point the
+app at it:
+
+```json
+{
+  "mcpServers": {
+    "swift-companion": {
+      "command": "/Applications/SwiftServers Companion.app/Contents/MacOS/swift-companion",
+      "args": ["--mcp"]
+    }
+  }
+}
+```
+
+Both read the settings and API key the app already saved, so sign in to the app first. The tools
+list your servers, list, read, write, rename and delete files and folders, read the console, send
+console commands, check a server's state and start, restart, stop or force stop it. They all go
+through the panel, so permissions, file history and the activity log work as they do for the
+window. Deleted files go to the recycle bin.
+
 ## Building
 
 You need a recent stable Rust.
@@ -144,7 +182,7 @@ A few things made cross-compiling work:
 a couple of fake collaborators, so you can work on the interface without a panel. Other screens:
 `servers`, `empty`, `suggest`, `ghost`, `find`, `ask`, `dirty`, `report` (a Skript reload with
 problems), `console` (the console under the editor), `page` (the Console page), `queued`, `stopping`, `menu`
-(the file tree's menu and a rename) and `delete`.
+(the file tree's menu and a rename), `settings` (the gear's menu) and `delete`.
 
 ## Code
 

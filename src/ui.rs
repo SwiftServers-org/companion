@@ -116,6 +116,7 @@ icons!(
     "file-plus",
     "file-text",
     "file-video",
+    "flask-conical",
     "folder",
     "folder-open",
     "folder-plus",
