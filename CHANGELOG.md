@@ -2,6 +2,22 @@
 
 `scripts/release.sh` uses the section for the version being released as the release notes.
 
+## 0.5.1
+
+- Drag files from your computer onto the file tree to put them on the server. They go into the
+  folder the tree is pointing at. Text files are saved through the panel, so history and the
+  activity log stay right; other files are uploaded. A file that's already there is left alone.
+- Settings has its own page now. Click the gear at the bottom left of the sidebar. The page has a
+  category list on the left, and for now one category: Experimental.
+- Under Experimental there's an MCP server switch, off by default. Turn it on and AI apps that
+  speak MCP can work with your servers: list, read, write, rename and delete files, read the
+  console, send console commands, check a server's state and start, restart, stop or force stop
+  it. The page shows the address the app listens on, with a Copy button. Only your computer can
+  reach it, and every action goes through the panel, so permissions, file history and the
+  activity log stay right.
+- A file dragged over the window brings the window to the front, so you can drop it on a folder.
+- `swift-companion --mcp` still works for AI apps that start the program themselves.
+
 ## 0.5.0
 
 - A Console page for each server, and where the app opens when you pick a server. It has:

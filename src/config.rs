@@ -14,6 +14,10 @@ pub struct Config {
     /// the AI, so they stay off unless turned on.
     #[serde(default)]
     pub ai_suggestions: Option<bool>,
+    /// The MCP server the Settings page turns on, so AI apps can use the files and console. Off
+    /// on a new install, and off in an older config that never had this field.
+    #[serde(default)]
+    pub mcp_enabled: bool,
 }
 
 fn path() -> Option<PathBuf> {

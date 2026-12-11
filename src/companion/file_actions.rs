@@ -1,6 +1,12 @@
-//! Creating, renaming and deleting files and folders from the tree.
+//! Creating, renaming and deleting files and folders from the tree, and taking files dropped on
+//! the tree from the computer.
+
+use std::path::{Path, PathBuf};
 
 use super::*;
+
+/// The biggest file a drop can bring in.
+const MAX_DROP: u64 = 64 * 1024 * 1024;
 
 impl Companion {
     pub(super) fn new_file(&mut self, _: &NewFile, window: &mut Window, cx: &mut Context<Self>) {
@@ -177,6 +183,47 @@ impl Companion {
             self.target_dir = moved(&self.target_dir);
         }
         self.reloads.retain(|path, _| !inside(path));
+    }
+
+    /// Files dragged in from the computer go into the folder the tree points at. Text goes
+    /// through the panel's save; everything else is uploaded.
+    pub(super) fn upload_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if paths.is_empty() {
+            return;
+        }
+        let (Some(api), Some(server)) = (self.api.clone(), self.server.clone()) else {
+            return;
+        };
+        let dir = self.target_dir.clone();
+        let taken: Vec<String> = self
+            .dirs
+            .get(&dir)
+            .map(|state| {
+                state
+                    .entries
+                    .iter()
+                    .map(|entry| entry.name.to_lowercase())
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.tree_error = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let folder = dir.clone();
+            let outcome = cx
+                .background_spawn(async move {
+                    copy_in(&api, &server.identifier, &folder, &taken, paths)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if let Err(problems) = outcome {
+                    this.tree_error = Some(problems);
+                }
+                this.load_dir(dir, cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(super) fn delete(&mut self, path: String, cx: &mut Context<Self>) {
@@ -418,4 +465,61 @@ impl Companion {
             .into_any_element(),
         )
     }
+}
+
+/// Copies the dropped files into `dir`, and says what went wrong in one line per file.
+fn copy_in(
+    api: &Api,
+    server: &str,
+    dir: &str,
+    taken: &[String],
+    paths: Vec<PathBuf>,
+) -> Result<(), String> {
+    let mut problems = Vec::new();
+    for path in paths {
+        if let Err(problem) = copy_one(api, server, dir, taken, &path) {
+            problems.push(problem);
+        }
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems.join("\n"))
+    }
+}
+
+fn copy_one(
+    api: &Api,
+    server: &str,
+    dir: &str,
+    taken: &[String],
+    path: &Path,
+) -> Result<(), String> {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| format!("The name of {} isn't one I can use.", path.display()))?;
+    let meta = std::fs::metadata(path).map_err(|error| format!("{name}: {error}"))?;
+    if meta.is_dir() {
+        return Err(format!("{name} is a folder. Make folders from the tree."));
+    }
+    if meta.len() > MAX_DROP {
+        return Err(format!("{name} is over 64 MB."));
+    }
+    if taken.contains(&name.to_lowercase()) {
+        return Err(format!(
+            "There's already something called {name} in {dir}. Delete it first, or drop it into another folder."
+        ));
+    }
+    let bytes = std::fs::read(path).map_err(|error| format!("{name}: {error}"))?;
+    let text = match String::from_utf8(bytes.clone()) {
+        Ok(text) if !text.contains('\0') => Some(text.replace("\r\n", "\n")),
+        _ => None,
+    };
+    let target = normalize_path(&format!("{dir}/{name}"));
+    match text {
+        Some(text) => api.write(server, &target, &text),
+        None => api.upload(server, dir, name, bytes),
+    }
+    .map_err(|error| format!("Couldn't upload {name}: {error}"))
 }

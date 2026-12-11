@@ -369,6 +369,43 @@ impl Api {
         .map(|_| ())
     }
 
+    /// Sends one file's bytes, for things that aren't text. Pterodactyl uploads in two steps: the
+    /// panel answers with a signed address on the node, and the file goes there as multipart form
+    /// data in the `files` field. The address is only good for a few minutes.
+    pub fn upload(&self, server: &str, directory: &str, name: &str, bytes: Vec<u8>) -> Result<()> {
+        let answer = self.get(
+            &format!("/api/client/servers/{server}/files/upload"),
+            &[("directory", directory)],
+        )?;
+        let url = answer["attributes"]["url"]
+            .as_str()
+            .ok_or_else(|| anyhow!("The panel sent no upload address."))?
+            .to_owned();
+        let boundary = "swiftcompanionboundary";
+        let safe = name.replace('"', "'");
+        let mut body = Vec::with_capacity(bytes.len() + 256);
+        body.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"files\"; filename=\"{safe}\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(&bytes);
+        body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+        let response = self
+            .agent
+            .post(&url)
+            .query("directory", directory)
+            .header("Accept", "application/json")
+            .header(
+                "Content-Type",
+                format!("multipart/form-data; boundary={boundary}"),
+            )
+            .send(&body[..])
+            .map_err(|error| anyhow!("Couldn't reach the server's node: {error}"))?;
+        Self::check(response).map(|_| ())
+    }
+
     /// Saving through the panel keeps file history and the activity log working.
     pub fn write(&self, server: &str, file: &str, text: &str) -> Result<()> {
         let response = self
